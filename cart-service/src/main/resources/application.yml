@@ -1,17 +1,22 @@
 server:
-  port: 8085
+  port: ${SERVER_PORT:8085}
 
 spring:
+  application:
+    name: cart-service
   datasource:
-    url: jdbc:mysql://localhost:3306/ecommerce_cart_db
-    username: root
-    password:
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/ecommerce_cart_db?createDatabaseIfNotExist=true
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:}
   jpa:
     hibernate:
       ddl-auto: update
-    show-sql: true
+    show-sql: ${SHOW_SQL:false}
+    open-in-view: false
 
 eureka:
   client:
     service-url:
-      defaultZone: http://localhost:8761/eureka
+      defaultZone: ${EUREKA_URL:http://localhost:8761/eureka/}
+  instance:
+    prefer-ip-address: true

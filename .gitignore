@@ -4,9 +4,8 @@
 # Log files
 *.log
 
-# Maven
+# Maven (keep .mvn/wrapper — it is needed by ./mvnw)
 target/
-.mvn/
 
 # Gradle
 build/

@@ -1,12 +1,26 @@
+server:
+  port: ${SERVER_PORT:8081}
+
 spring:
   application:
     name: auth-service
+  datasource:
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/ecommerce_auth_db?createDatabaseIfNotExist=true
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:}
+  jpa:
+    hibernate:
+      ddl-auto: update
+    show-sql: ${SHOW_SQL:false}
+    open-in-view: false
+
+# TODO(phase 2): remove the default; must come from the environment.
+jwt:
+  secret: ${JWT_SECRET:your-secure-secret-key-with-minimum-length-of-256-bits-your-secure-secret-key-with-minimum-length-of-256-bits-your-secure-secret-key-with-minimum-length-of-256-bits}
 
 eureka:
   client:
-    register-with-eureka: true
-    fetch-registry: true
     service-url:
-      defaultZone: http://localhost:8761/eureka
+      defaultZone: ${EUREKA_URL:http://localhost:8761/eureka/}
   instance:
     prefer-ip-address: true
