@@ -53,17 +53,32 @@ docker run -d --name kafka -p 9092:9092 apache/kafka:3.9.1
 
 ## Configuration
 
-Every setting has a local default and can be overridden with an environment variable:
+Copy `.env.example` to `.env` and set `JWT_SECRET` (e.g. `openssl rand -base64 64`). `.env` is git-ignored. Services load it automatically when started from the repo root or a service folder, and real environment variables override it.
 
 | Variable | Default | Used by |
 |---|---|---|
+| `JWT_SECRET` | **required**, ≥ 32 bytes | auth-service, api-gateway |
+| `JWT_EXPIRATION` | `PT1H` | auth-service |
+| `ADMIN_EMAIL` / `ADMIN_PASSWORD` | *(unset)* | auth-service: creates an ADMIN account at startup if it doesn't exist |
+| `LOGIN_MAX_ATTEMPTS` / `LOGIN_LOCK_DURATION` | `5` / `PT15M` | auth-service brute-force lockout |
+| `CORS_ALLOWED_ORIGINS` | `http://localhost:3000,http://localhost:5173` | api-gateway |
 | `EUREKA_URL` | `http://localhost:8761/eureka/` | all clients |
 | `DB_HOST` / `DB_PORT` | `localhost` / `3306` | services with a DB |
 | `DB_USERNAME` / `DB_PASSWORD` | `root` / *(empty)* | services with a DB |
 | `KAFKA_BOOTSTRAP_SERVERS` | `localhost:9092` | product, inventory, order |
-| `JWT_SECRET` | dev placeholder | auth-service, api-gateway |
 | `SERVER_PORT` | see table above | all |
-| `SHOW_SQL` | `false` | services with a DB |
+| `SHOW_SQL` / `DDL_AUTO` | `false` / `update` | services with a DB |
+
+## Security model
+
+- **Authentication at the gateway.** Every route except the public ones needs `Authorization: Bearer <jwt>`. The gateway verifies the signature and expiry, then forwards `X-User-Id`, `X-User-Email` and `X-User-Role` to the service. It always removes any `X-User-*` headers the client sent, so they can't be spoofed.
+- **Public:** `POST /api/users/register`, `POST /api/users/login`, `GET /api/products/**`.
+- **Admin only:** writes to `/api/products/**`. Registration always creates `CUSTOMER` accounts. The first admin comes from `ADMIN_EMAIL` / `ADMIN_PASSWORD`.
+- **Per-user data:** cart and order use the gateway's `X-User-Id`, so a user can only see their own cart and orders.
+- **Server-side prices:** order-service fetches prices from product-service and ignores any price the client sends.
+- **Login protection:** 5 failed attempts lock an account for 15 minutes (HTTP 429). Passwords must be 8–72 characters and are hashed with BCrypt.
+- **Not exposed:** the gateway exposes only the explicit routes (discovery auto-routes are off) and rejects path-traversal attempts.
+- **Known gap:** the services trust `X-User-*` headers, so they must not be reachable directly. Phase 4 (Docker) closes this by putting the services on an internal network where only the gateway is published.
 
 ## Build and run
 
@@ -88,47 +103,55 @@ After startup, allow about 30 seconds for the services to register with Eureka b
 
 ## API (through the gateway, `http://localhost:8080`)
 
-| Method | Path | Description |
-|---|---|---|
-| POST | `/api/users/register` | Register `{name, email, password}` |
-| POST | `/api/users/login` | Login `{email, password}` → `{token}` |
-| GET | `/api/products` | List products |
-| GET | `/api/products/{id}` | Get one product |
-| POST | `/api/products` | Create product `{name, description, price, stock, skuCode}` |
-| DELETE | `/api/products/{id}` | Delete product |
-| GET | `/api/products/validate?skuCode=` | Does the SKU exist? |
-| GET | `/api/inventory?skuCode=a&skuCode=b` | Batch stock check |
-| GET | `/api/inventory/{skuCode}` | Single stock check |
-| POST | `/api/cart/add?userId=&skuCode=&quantity=` | Add item to cart |
-| GET | `/api/cart?userId=` | Get cart |
-| DELETE | `/api/cart/remove?userId=&skuCode=` | Remove item |
-| POST | `/api/order` | Place order `{orderLineItemsDtoList:[{skuCode, price, quantity}]}` |
+Auth column: 🌐 public · 🔑 any logged-in user · 👑 ADMIN
+
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| POST | `/api/users/register` | 🌐 | Register `{name, email, password}` → 201 |
+| POST | `/api/users/login` | 🌐 | Login `{email, password}` → `{token, tokenType, expiresIn}` |
+| GET | `/api/users/me` | 🔑 | Current user `{id, name, email, role}` |
+| GET | `/api/products` | 🌐 | List products |
+| GET | `/api/products/{id}` | 🌐 | Get one product (404 if missing) |
+| GET | `/api/products/validate?skuCode=` | 🌐 | Does the SKU exist? |
+| GET | `/api/products/prices?skuCode=a&skuCode=b` | 🌐 | Prices by SKU |
+| POST | `/api/products` | 👑 | Create `{name, description, price, stock, skuCode}` → 201 (409 on duplicate SKU) |
+| DELETE | `/api/products/{id}` | 👑 | Delete → 204 |
+| GET | `/api/inventory?skuCode=a&skuCode=b` | 🔑 | Batch stock check |
+| GET | `/api/inventory/{skuCode}` | 🔑 | Single stock check |
+| POST | `/api/cart/add?skuCode=&quantity=` | 🔑 | Add item to *my* cart (quantity 1–100) |
+| GET | `/api/cart` | 🔑 | *My* cart |
+| DELETE | `/api/cart/remove?skuCode=` | 🔑 | Remove item → 204 |
+| POST | `/api/order` | 🔑 | Place order `{orderLineItemsDtoList:[{skuCode, quantity}]}` → 201 `{orderNumber, totalAmount, items…}` |
+| GET | `/api/order` | 🔑 | *My* orders, newest first |
 
 ### Example flow
 
 ```bash
-G=http://localhost:8080
-curl -X POST $G/api/users/register -H 'Content-Type: application/json' \
-     -d '{"name":"Alice","email":"alice@example.com","password":"Passw0rd!"}'
-curl -X POST $G/api/users/login -H 'Content-Type: application/json' \
-     -d '{"email":"alice@example.com","password":"Passw0rd!"}'
-curl -X POST $G/api/products -H 'Content-Type: application/json' \
+G=http://localhost:8080; J='Content-Type: application/json'
+
+# admin (from ADMIN_EMAIL / ADMIN_PASSWORD) creates a product
+ADMIN=$(curl -s -H "$J" -d '{"email":"admin@example.com","password":"<ADMIN_PASSWORD>"}' $G/api/users/login | sed -E 's/.*"token":"([^"]+)".*/\1/')
+curl -H "$J" -H "Authorization: Bearer $ADMIN" $G/api/products \
      -d '{"name":"Phone","description":"Smartphone","price":499.0,"stock":5,"skuCode":"SKU-PHONE"}'
-curl "$G/api/inventory?skuCode=SKU-PHONE"            # inventory created via Kafka
-curl -X POST "$G/api/cart/add?userId=1&skuCode=SKU-PHONE&quantity=2"
-curl -X POST $G/api/order -H 'Content-Type: application/json' \
-     -d '{"orderLineItemsDtoList":[{"skuCode":"SKU-PHONE","price":499.0,"quantity":2}]}'
-curl "$G/api/inventory/SKU-PHONE"                     # stock reduced 5 -> 3
+
+# customer registers, logs in, shops
+curl -H "$J" $G/api/users/register -d '{"name":"Alice","email":"alice@example.com","password":"Passw0rd!"}'
+TOKEN=$(curl -s -H "$J" -d '{"email":"alice@example.com","password":"Passw0rd!"}' $G/api/users/login | sed -E 's/.*"token":"([^"]+)".*/\1/')
+A="Authorization: Bearer $TOKEN"
+curl -H "$A" "$G/api/inventory?skuCode=SKU-PHONE"              # inventory created via Kafka
+curl -X POST -H "$A" "$G/api/cart/add?skuCode=SKU-PHONE&quantity=2"
+curl -H "$J" -H "$A" $G/api/order -d '{"orderLineItemsDtoList":[{"skuCode":"SKU-PHONE","quantity":2}]}'
+curl -H "$A" $G/api/order                                       # my orders
+curl -H "$A" "$G/api/inventory/SKU-PHONE"                       # stock reduced 5 -> 3
 ```
 
 ## Known limitations
 
 These are being addressed. See [PLAN.md](PLAN.md):
 
-- JWT is issued, but the gateway doesn't enforce it on routes yet, and cart/order take the user from a request parameter (Phase 2).
-- Order prices come from the client (Phase 2).
+- The services trust the gateway's identity headers but are still reachable directly on their ports. Phase 4 (Docker network isolation) fixes this.
 - Stock is deducted asynchronously, without reservation or compensation (Phase 3).
-- Errors are returned as generic 500 responses (Phase 3).
+- Errors outside auth/product (e.g. out of stock, cart not found) return generic 500 responses (Phase 3).
 - The `contextLoads` tests need MySQL, Kafka and Eureka to be running (Phase 6).
 
 ## Tech stack

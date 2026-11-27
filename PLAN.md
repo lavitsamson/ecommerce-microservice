@@ -29,46 +29,47 @@ Phases are ordered so that each one leaves the system in a runnable state. Do no
 - [x] Smoke test: register → login → create product → inventory row appears → add to cart → place order → stock decremented.
 - [x] Also: actuator added to every service, `open-in-view: false`, Kafka `ErrorHandlingDeserializer`, topics declared as `NewTopic` beans, messages keyed by SKU/order number, null stock defaults to 0.
 
-## Phase 2 — Security (2–3 days)
+## Phase 2 — Security (2–3 days) ✅ done 2026-11-27 (3 items moved to Phase 4/8)
 
 **Authentication at the edge**
-- [ ] Apply `AuthFilter` as a default filter on all routes; whitelist exact paths (`/api/users/register`, `/api/users/login`, `GET /api/products/**`) using `startsWith`/`PathPattern`, not `contains`.
-- [ ] Return `401` from the filter (`exchange.getResponse().setStatusCode(...)`; `setComplete()`) instead of throwing.
-- [ ] Add `userId` and `role` claims to the JWT. Gateway strips any incoming `X-User-Id`/`X-User-Role` headers and sets them from the validated token.
-- [ ] Disable `discovery.locator.enabled` (it exposes every service at `/<service-id>/**`).
-- [ ] Services must not be reachable except via the gateway (Docker internal network in Phase 4). Defence in depth: services reject requests without the gateway header, or validate the JWT themselves.
+- [x] Apply `AuthFilter` as a default filter on all routes; whitelist exact paths (`/api/users/register`, `/api/users/login`, `GET /api/products/**`) using `startsWith`/`PathPattern`, not `contains`.
+- [x] Return `401` from the filter (`exchange.getResponse().setStatusCode(...)`; `setComplete()`) instead of throwing.
+- [x] Add `userId` and `role` claims to the JWT. Gateway strips any incoming `X-User-Id`/`X-User-Role` headers and sets them from the validated token.
+- [x] Disable `discovery.locator.enabled` (it exposes every service at `/<service-id>/**`).
+- [ ] → **Phase 4:** Services must not be reachable except via the gateway (Docker internal network in Phase 4). Defence in depth: services reject requests without the gateway header, or validate the JWT themselves.
 
 **Authorisation / business rules**
-- [ ] Cart: drop `@RequestParam userId`; read it from `X-User-Id`.
-- [ ] Order: store `userId`; add `GET /api/order` (my orders).
-- [ ] Order: **ignore client-supplied price** — fetch prices from product-service.
-- [ ] Add `Role` (`CUSTOMER`, `ADMIN`) to `User`; product create/update/delete require `ADMIN`.
-- [ ] Product: accept a `ProductRequest` DTO (no `id`), never the entity.
+- [x] Cart: drop `@RequestParam userId`; read it from `X-User-Id`.
+- [x] Order: store `userId`; add `GET /api/order` (my orders).
+- [x] Order: **ignore client-supplied price** — fetch prices from product-service.
+- [x] Add `Role` (`CUSTOMER`, `ADMIN`) to `User`; product create/update/delete require `ADMIN`.
+- [x] Product: accept a `ProductRequest` DTO (no `id`), never the entity.
 
 **Secrets & config**
-- [ ] Remove JWT secret and DB credentials from committed config; read from env (`JWT_SECRET`, `DB_USERNAME`, `DB_PASSWORD`). Generate a new secret — the committed one is public.
-- [ ] Add `.env.example` (committed) and keep `.env` ignored.
-- [ ] Dedicated DB user per service instead of `root` with empty password.
-- [ ] Kafka `trusted.packages` → explicit event packages, not `*`.
+- [x] Remove JWT secret and DB credentials from committed config; read from env (`JWT_SECRET`, `DB_USERNAME`, `DB_PASSWORD`). Generate a new secret — the committed one is public.
+- [x] Add `.env.example` (committed) and keep `.env` ignored.
+- [ ] → **Phase 4** (MySQL init script): Dedicated DB user per service instead of `root` with empty password.
+- [x] Kafka `trusted.packages` → explicit event packages, not `*`.
 
 **auth-service hardening**
-- [ ] Fix `SecurityConfig`: permit only `/api/users/register`, `/api/users/login`, actuator health; everything else authenticated.
-- [ ] Single `PasswordEncoder` `@Bean`; remove the two `new BCryptPasswordEncoder()`.
-- [ ] `@Valid` on login; password policy (min length) on register.
-- [ ] Duplicate email → `409` with generic message (no 500/stack trace).
-- [ ] `JwtFilter`: catch parse exceptions for malformed tokens.
-- [ ] Shorter access token (15–60 min); optional refresh token.
-- [ ] Basic login rate limiting (gateway `RequestRateLimiter` with Redis, or Bucket4j).
+- [x] Fix `SecurityConfig`: permit only `/api/users/register`, `/api/users/login`, actuator health; everything else authenticated.
+- [x] Single `PasswordEncoder` `@Bean`; remove the two `new BCryptPasswordEncoder()`.
+- [x] `@Valid` on login; password policy (min length) on register.
+- [x] Duplicate email → `409` with generic message (no 500/stack trace).
+- [x] `JwtFilter`: catch parse exceptions for malformed tokens.
+- [x] Shorter access token: 1 h, configurable via `JWT_EXPIRATION` (refresh tokens not implemented).
+- [x] Brute-force protection: 5 failed logins lock the account for 15 min (429). In-memory per instance.
 
 **Ops**
-- [ ] `show-sql: false`, `ddl-auto: validate` outside the `dev` profile.
-- [ ] Secure the Eureka dashboard (basic auth) or keep it on the internal network only.
-- [ ] CORS config on the gateway for the frontend origin.
+- [x] `show-sql: false` by default; `ddl-auto` configurable via `DDL_AUTO` (→ **Phase 8**: `validate` once Flyway migrations exist).
+- [ ] → **Phase 4:** Secure the Eureka dashboard (basic auth) or keep it on the internal network only.
+- [x] CORS config on the gateway for the frontend origin.
+- [x] Also: `GET /api/users/me`, bootstrap admin via `ADMIN_EMAIL`/`ADMIN_PASSWORD`, emails normalised to lowercase, timing-safe login for unknown emails, path-traversal rejection at the gateway, 400/404/409 in auth and product, `/api/products/prices` batch endpoint.
 
 ## Phase 3 — Correctness & data integrity (2–3 days)
 
 - [ ] `@RestControllerAdvice` per service with custom exceptions → proper 400/404/409.
-- [ ] `ProductService.getProductById` → 404 instead of `null`.
+- [x] `ProductService.getProductById` → 404 instead of `null` (done in Phase 2).
 - [ ] Unique constraint on `skuCode` (Product, Inventory); make `product-created` consumer idempotent (upsert).
 - [ ] Atomic stock deduction: `@Modifying @Query("update Inventory i set i.quantity = i.quantity - :q where i.skuCode = :sku and i.quantity >= :q")`, or `@Version` optimistic locking.
 - [ ] Stock check must consider **quantity**, not just `> 0`.
@@ -101,7 +102,7 @@ Phases are ordered so that each one leaves the system in a runnable state. Do no
 - [ ] Same for cart product validation if multiple items.
 - [ ] Feign timeouts + Resilience4j circuit breaker/retry with fallbacks.
 - [ ] Pagination on `GET /api/products` (`Pageable`).
-- [ ] `@EntityGraph`/fetch join for cart items and order line items to avoid N+1.
+- [x] `@EntityGraph`/fetch join for cart items and order line items to avoid N+1 (done in Phase 2).
 - [ ] Optional: cache product lookups (Caffeine/Redis).
 
 ## Phase 6 — Testing (ongoing, 2–3 days)
