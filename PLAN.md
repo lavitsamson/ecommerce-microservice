@@ -1,0 +1,161 @@
+# Improvement Plan — ecommerce-microservice
+
+Status legend: `[ ]` todo · `[~]` in progress · `[x]` done
+
+Phases are ordered so that each one leaves the system in a runnable state. Do not start Phase 4 (Docker) before Phase 1 — containers won't help if the services don't compile or talk to each other.
+
+---
+
+## Phase 0 — Repo hygiene (½ day) ✅ done 2026-11-27
+
+- [x] Stop ignoring `.mvn/` in `.gitignore` and commit `.mvn/wrapper/maven-wrapper.properties` for every service (the `mvnw` scripts are committed but can't run on a fresh clone).
+- [x] Add a root aggregator `pom.xml` (`<packaging>pom</packaging>`, `<modules>` for all 7 services) so `./mvnw verify` builds everything in one command — needed for CI.
+- [x] Align versions in a shared parent: one stable Spring Boot (**3.5.16** + Spring Cloud **2025.0.3**; Boot 4 migration deferred), one Spring Cloud train, Java 21 everywhere, jjwt version as a property.
+- [x] Pick one config format per service (`application.yml`) and delete the duplicate `application.properties`.
+- [x] Replace `Readme.docx` with `README.md` (architecture, ports, startup order, sample curl requests). Delete `inventory-service/HELP.md`.
+- [ ] Optional (skipped for now): unify package names (`product_service`, `api_gateway`, `eureka_server` → `com.ecommerce.*`).
+
+## Phase 1 — Make it work end-to-end (1–2 days) ✅ done 2026-11-27
+
+- [x] **product-service compile error** — `ProductController.isProductValid` uses undefined `productService`; use `service`.
+- [x] **cart → product Feign path** — `/api/product/validate` → `/api/products/validate`.
+- [x] **order → inventory Feign path** — client calls `/api/inventory/isInStock?skuCode=`, controller exposes `/{skuCode}`. Added batch `GET /api/inventory?skuCode=a&skuCode=b`; order-service now makes one call per order.
+- [x] **Kafka deserialization across services** — producer type headers reference classes that don't exist in the consumer. Set `spring.json.use.type.headers: false` + `spring.json.type.mapping` (e.g. `productCreated:com.ecommerce.inventoryservice.event.ProductCreatedEvent`) on both sides, or extract a shared `ecommerce-events` module.
+- [x] **order-service KafkaTemplate** — delete `KafkaProducerConfig`, rely on Boot auto-config, inject a single `KafkaTemplate<String, Object>` in `OrderProducer`.
+- [x] **Cart NPE** — add `@Builder.Default` on `Cart.items`.
+- [x] **Cart JSON recursion** — return a `CartDTO` (or `@JsonManagedReference`/`@JsonBackReference`).
+- [x] **Gateway routes** — add `order-service` and `inventory-service`; product → `lb://PRODUCT-SERVICE`. Remove the placeholder `/secured/**` → `lb://your-service` route.
+- [x] Externalise every `localhost` (Eureka, Kafka, MySQL) as `${ENV_VAR:default}` — prerequisite for Docker.
+- [x] Smoke test: register → login → create product → inventory row appears → add to cart → place order → stock decremented.
+- [x] Also: actuator added to every service, `open-in-view: false`, Kafka `ErrorHandlingDeserializer`, topics declared as `NewTopic` beans, messages keyed by SKU/order number, null stock defaults to 0.
+
+## Phase 2 — Security (2–3 days)
+
+**Authentication at the edge**
+- [ ] Apply `AuthFilter` as a default filter on all routes; whitelist exact paths (`/api/users/register`, `/api/users/login`, `GET /api/products/**`) using `startsWith`/`PathPattern`, not `contains`.
+- [ ] Return `401` from the filter (`exchange.getResponse().setStatusCode(...)`; `setComplete()`) instead of throwing.
+- [ ] Add `userId` and `role` claims to the JWT. Gateway strips any incoming `X-User-Id`/`X-User-Role` headers and sets them from the validated token.
+- [ ] Disable `discovery.locator.enabled` (it exposes every service at `/<service-id>/**`).
+- [ ] Services must not be reachable except via the gateway (Docker internal network in Phase 4). Defence in depth: services reject requests without the gateway header, or validate the JWT themselves.
+
+**Authorisation / business rules**
+- [ ] Cart: drop `@RequestParam userId`; read it from `X-User-Id`.
+- [ ] Order: store `userId`; add `GET /api/order` (my orders).
+- [ ] Order: **ignore client-supplied price** — fetch prices from product-service.
+- [ ] Add `Role` (`CUSTOMER`, `ADMIN`) to `User`; product create/update/delete require `ADMIN`.
+- [ ] Product: accept a `ProductRequest` DTO (no `id`), never the entity.
+
+**Secrets & config**
+- [ ] Remove JWT secret and DB credentials from committed config; read from env (`JWT_SECRET`, `DB_USERNAME`, `DB_PASSWORD`). Generate a new secret — the committed one is public.
+- [ ] Add `.env.example` (committed) and keep `.env` ignored.
+- [ ] Dedicated DB user per service instead of `root` with empty password.
+- [ ] Kafka `trusted.packages` → explicit event packages, not `*`.
+
+**auth-service hardening**
+- [ ] Fix `SecurityConfig`: permit only `/api/users/register`, `/api/users/login`, actuator health; everything else authenticated.
+- [ ] Single `PasswordEncoder` `@Bean`; remove the two `new BCryptPasswordEncoder()`.
+- [ ] `@Valid` on login; password policy (min length) on register.
+- [ ] Duplicate email → `409` with generic message (no 500/stack trace).
+- [ ] `JwtFilter`: catch parse exceptions for malformed tokens.
+- [ ] Shorter access token (15–60 min); optional refresh token.
+- [ ] Basic login rate limiting (gateway `RequestRateLimiter` with Redis, or Bucket4j).
+
+**Ops**
+- [ ] `show-sql: false`, `ddl-auto: validate` outside the `dev` profile.
+- [ ] Secure the Eureka dashboard (basic auth) or keep it on the internal network only.
+- [ ] CORS config on the gateway for the frontend origin.
+
+## Phase 3 — Correctness & data integrity (2–3 days)
+
+- [ ] `@RestControllerAdvice` per service with custom exceptions → proper 400/404/409.
+- [ ] `ProductService.getProductById` → 404 instead of `null`.
+- [ ] Unique constraint on `skuCode` (Product, Inventory); make `product-created` consumer idempotent (upsert).
+- [ ] Atomic stock deduction: `@Modifying @Query("update Inventory i set i.quantity = i.quantity - :q where i.skuCode = :sku and i.quantity >= :q")`, or `@Version` optimistic locking.
+- [ ] Stock check must consider **quantity**, not just `> 0`.
+- [ ] Order saga: order starts `PENDING` → inventory replies `StockReserved` / `StockRejected` → order becomes `CONFIRMED` / `CANCELLED`.
+- [ ] `@Transactional` on service write methods; consider the transactional outbox for DB+Kafka atomicity.
+- [ ] Single source of truth for stock (inventory); remove or stop trusting `Product.stock`.
+- [ ] Propagate product update/delete events to inventory.
+- [ ] Cart: merge same SKU (increment quantity), validate `quantity >= 1`, `@Transactional`.
+- [ ] Use `BigDecimal` for prices everywhere.
+- [ ] Bean Validation annotations on all request DTOs.
+- [ ] Fix `Location` header after register (or add `GET /api/users/{id}` / `/me`).
+
+## Phase 4 — Docker (1–2 days)
+
+- [ ] Multi-stage `Dockerfile` per service (build with `eclipse-temurin:21-jdk`, run on `eclipse-temurin:21-jre-alpine`; layered jar; non-root user; `-XX:MaxRAMPercentage=75`). Alternative: `./mvnw spring-boot:build-image` (no Dockerfile needed).
+- [ ] `.dockerignore` (`target/`, `.git`, IDE files).
+- [ ] Root `docker-compose.yml`:
+  - `mysql` (single container, init script creating the 5 databases + per-service users)
+  - `kafka` in KRaft mode (no ZooKeeper)
+  - `eureka-server`, then all services, `api-gateway` the **only** service with a published port
+  - `healthcheck` + `depends_on: condition: service_healthy`
+  - named volume for MySQL data; env from `.env`
+- [x] Add `spring-boot-starter-actuator` to every service (health endpoints for compose/CI).
+- [ ] Profile `docker` (`application-docker.yml`) or env vars for hostnames.
+- [ ] Budget: ~7 JVMs + MySQL + Kafka ≈ 4–6 GB RAM. Cap heap per service (`-Xmx256m`) for laptops/CI.
+
+## Phase 5 — Performance & resilience (1–2 days)
+
+- [x] Batch inventory check (one Feign call per order, not per line item) — done in Phase 1
+- [ ] Same for cart product validation if multiple items.
+- [ ] Feign timeouts + Resilience4j circuit breaker/retry with fallbacks.
+- [ ] Pagination on `GET /api/products` (`Pageable`).
+- [ ] `@EntityGraph`/fetch join for cart items and order line items to avoid N+1.
+- [ ] Optional: cache product lookups (Caffeine/Redis).
+
+## Phase 6 — Testing (ongoing, 2–3 days)
+
+- [ ] Unit tests for every service class (JUnit 5 + Mockito): UserService, CartService, OrderService, InventoryService, consumers.
+- [ ] Controller slice tests (`@WebMvcTest`) incl. validation and error responses.
+- [ ] Gateway `AuthFilter` tests (valid/expired/missing/forged token, public paths).
+- [ ] Integration tests with **Testcontainers** (MySQL, Kafka) — replace the current `contextLoads` tests that need live infra.
+- [ ] Contract/E2E smoke test against `docker compose up` (the Phase 1 flow, scripted).
+- [ ] JaCoCo coverage report; target ≥ 70% on service layer.
+
+## Phase 7 — CI (1 day) — CD out of scope (not deploying anywhere)
+
+- [ ] `.github/workflows/ci.yml` — on PR & push to `main`:
+  1. checkout, `setup-java@v4` (Temurin 21, Maven cache)
+  2. `./mvnw -B verify` (all modules; Testcontainers works on `ubuntu-latest`)
+  3. upload test + JaCoCo reports
+  4. `docker compose build` to prove images build
+  5. optional: spin up compose and run the E2E smoke script
+- [ ] Security scanning in CI: Dependabot (`.github/dependabot.yml` for Maven, Docker, Actions), CodeQL, Trivy image scan, gitleaks secret scan.
+- [ ] Branch protection on `main`: require CI green.
+- **Deferred:** CD (image publishing to GHCR, deploy job) — revisit only if a deployment target is chosen.
+
+## Phase 8 — Nice to have
+
+- [ ] Observability: actuator + Micrometer Tracing + Zipkin; correlation ID in logs; Prometheus/Grafana in compose.
+- [ ] Flyway migrations replacing `ddl-auto`.
+- [ ] OpenAPI/Swagger (springdoc) per service, aggregated at the gateway.
+- [ ] Spring Cloud Config Server (centralised config).
+- [ ] Payment and notification services (consume `orderPlacedTopic`); checkout endpoint converting cart → order.
+
+---
+
+## Docker + CI: scope decision
+
+**Docker: yes, strongly recommended.** Today running the project needs MySQL, Kafka and 7 services started by hand in the right order with matching `localhost` ports. One `docker compose up` fixes that for you, reviewers and CI.
+
+**CI: in scope.** Build, unit tests, Testcontainers integration tests, `docker compose build`, and security scans all run on free GitHub-hosted runners (they have Docker).
+
+**CD: out of scope for now** — the project is not being deployed anywhere. If that changes, the cheapest path is publishing images to GHCR on merge to `main`, then an SSH deploy job to a VM with ≥ 4–8 GB RAM running `docker compose pull && up -d`.
+
+---
+
+## Suggested order & rough effort
+
+| Phase | Effort | Blocks |
+|---|---|---|
+| 0 Hygiene | ½ day | CI |
+| 1 Make it work | 1–2 days | everything |
+| 2 Security | 2–3 days | — |
+| 3 Correctness | 2–3 days | — |
+| 4 Docker | 1–2 days | E2E in CI |
+| 5 Performance | 1–2 days | — |
+| 6 Testing | 2–3 days (ongoing) | meaningful CI |
+| 7 CI | 1 day | — |
+
+Phases 2, 3 and 6 can run in parallel once Phase 1 is done. A sensible minimal path for a capstone demo: **0 → 1 → 4 → 7 (CI) → 2 → 6 → 3 → 5**.
