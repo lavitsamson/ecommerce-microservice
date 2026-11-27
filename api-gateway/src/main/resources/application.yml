@@ -4,14 +4,24 @@ server:
 spring:
   application:
     name: api-gateway
+  config:
+    # Local secrets (JWT_SECRET, ...) from a git-ignored .env file, if present.
+    import: optional:file:.env[.properties],optional:file:../.env[.properties]
   cloud:
     gateway:
       server:
         webflux:
+          # Only the explicit routes below are exposed (no /<service-id>/** auto-routes).
           discovery:
             locator:
-              enabled: true
-              lower-case-service-id: true
+              enabled: false
+          globalcors:
+            cors-configurations:
+              "[/**]":
+                allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:5173}
+                allowed-methods: GET,POST,PUT,PATCH,DELETE,OPTIONS
+                allowed-headers: Authorization,Content-Type
+                max-age: 3600
           routes:
             - id: auth-service
               uri: lb://AUTH-SERVICE
@@ -34,9 +44,9 @@ spring:
               predicates:
                 - Path=/api/order/**
 
-# TODO(phase 2): remove the default; must come from the environment.
+# No default: must come from the environment or .env (same value as auth-service).
 jwt:
-  secret: ${JWT_SECRET:your-secure-secret-key-with-minimum-length-of-256-bits-your-secure-secret-key-with-minimum-length-of-256-bits-your-secure-secret-key-with-minimum-length-of-256-bits}
+  secret: ${JWT_SECRET}
 
 eureka:
   client:

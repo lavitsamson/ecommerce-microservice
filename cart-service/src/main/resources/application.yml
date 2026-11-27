@@ -4,13 +4,16 @@ server:
 spring:
   application:
     name: cart-service
+  config:
+    # Local secrets (JWT_SECRET, DB_PASSWORD, ...) from a git-ignored .env file, if present.
+    import: optional:file:.env[.properties],optional:file:../.env[.properties]
   datasource:
     url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/ecommerce_cart_db?createDatabaseIfNotExist=true
     username: ${DB_USERNAME:root}
     password: ${DB_PASSWORD:}
   jpa:
     hibernate:
-      ddl-auto: update
+      ddl-auto: ${DDL_AUTO:update}
     show-sql: ${SHOW_SQL:false}
     open-in-view: false
 

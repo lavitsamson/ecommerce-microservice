@@ -1,21 +1,36 @@
 package com.ecommerce.orderservice.controller;
 
 import com.ecommerce.orderservice.dto.OrderRequest;
+import com.ecommerce.orderservice.dto.OrderResponse;
 import com.ecommerce.orderservice.service.OrderService;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.List;
+
+/**
+ * The current user comes from the X-User-Id header set by the API gateway from the verified JWT.
+ */
 @RestController
 @RequestMapping("/api/order")
 @RequiredArgsConstructor
 public class OrderController {
 
+    static final String USER_ID_HEADER = "X-User-Id";
+
     private final OrderService orderService;
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    public String placeOrder(@RequestBody OrderRequest orderRequest) {
-        return orderService.placeOrder(orderRequest);
+    public OrderResponse placeOrder(@RequestHeader(USER_ID_HEADER) String userId,
+                                    @Valid @RequestBody OrderRequest orderRequest) {
+        return orderService.placeOrder(userId, orderRequest);
+    }
+
+    @GetMapping
+    public List<OrderResponse> myOrders(@RequestHeader(USER_ID_HEADER) String userId) {
+        return orderService.getOrders(userId);
     }
 }

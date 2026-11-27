@@ -1,5 +1,8 @@
 package com.ecommerce.orderservice.dto;
 
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.Size;
 import lombok.*;
 
 import java.util.List;
@@ -9,5 +12,7 @@ import java.util.List;
 @NoArgsConstructor
 @Builder
 public class OrderRequest {
-    private List<OrderLineItemsDto> orderLineItemsDtoList;
+    @NotEmpty
+    @Size(max = 50)
+    private List<@Valid OrderLineItemsDto> orderLineItemsDtoList;
 }

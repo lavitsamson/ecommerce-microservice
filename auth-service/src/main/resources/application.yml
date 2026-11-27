@@ -4,19 +4,32 @@ server:
 spring:
   application:
     name: auth-service
+  config:
+    # Local secrets (JWT_SECRET, DB_PASSWORD, ...) from a git-ignored .env file, if present.
+    import: optional:file:.env[.properties],optional:file:../.env[.properties]
   datasource:
     url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/ecommerce_auth_db?createDatabaseIfNotExist=true
     username: ${DB_USERNAME:root}
     password: ${DB_PASSWORD:}
   jpa:
     hibernate:
-      ddl-auto: update
+      ddl-auto: ${DDL_AUTO:update}
     show-sql: ${SHOW_SQL:false}
     open-in-view: false
 
-# TODO(phase 2): remove the default; must come from the environment.
+# No default: must come from the environment or .env (same value as api-gateway).
 jwt:
-  secret: ${JWT_SECRET:your-secure-secret-key-with-minimum-length-of-256-bits-your-secure-secret-key-with-minimum-length-of-256-bits-your-secure-secret-key-with-minimum-length-of-256-bits}
+  secret: ${JWT_SECRET}
+  expiration: ${JWT_EXPIRATION:PT1H}
+
+app:
+  # Optional bootstrap admin account, created on startup if missing.
+  admin:
+    email: ${ADMIN_EMAIL:}
+    password: ${ADMIN_PASSWORD:}
+  login:
+    max-attempts: ${LOGIN_MAX_ATTEMPTS:5}
+    lock-duration: ${LOGIN_LOCK_DURATION:PT15M}
 
 eureka:
   client:

@@ -1,11 +1,18 @@
 package product_service.controller;
 
+import jakarta.validation.Valid;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.*;
+import product_service.dto.ProductPriceResponse;
+import product_service.dto.ProductRequest;
 import product_service.model.Product;
 import product_service.service.ProductService;
-import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 
+/**
+ * Read endpoints are public. Write endpoints are restricted to ADMIN by the API gateway.
+ */
 @RestController
 @RequestMapping("/api/products")
 public class ProductController {
@@ -27,11 +34,13 @@ public class ProductController {
     }
 
     @PostMapping
-    public Product create(@RequestBody Product product) {
-        return service.saveProduct(product);
+    @ResponseStatus(HttpStatus.CREATED)
+    public Product create(@Valid @RequestBody ProductRequest request) {
+        return service.createProduct(request);
     }
 
     @DeleteMapping("/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
     public void delete(@PathVariable Long id) {
         service.deleteProduct(id);
     }
@@ -41,4 +50,9 @@ public class ProductController {
         return service.isProductExists(skuCode);
     }
 
+    /** Batch price lookup: GET /api/products/prices?skuCode=a&skuCode=b (used by order-service). */
+    @GetMapping("/prices")
+    public List<ProductPriceResponse> getPrices(@RequestParam List<String> skuCode) {
+        return service.getPrices(skuCode);
+    }
 }
