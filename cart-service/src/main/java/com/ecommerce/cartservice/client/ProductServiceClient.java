@@ -7,6 +7,6 @@ import org.springframework.web.bind.annotation.RequestParam;
 @FeignClient(name = "product-service")
 public interface ProductServiceClient {
 
-    @GetMapping("/api/product/validate")
+    @GetMapping("/api/products/validate")
     boolean isProductValid(@RequestParam("skuCode") String skuCode);
 }

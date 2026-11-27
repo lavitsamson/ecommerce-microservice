@@ -6,13 +6,15 @@ import org.springframework.stereotype.Service;
 @Service
 public class KafkaProducer {
 
-    private final KafkaTemplate<String, ProductCreatedEvent> kafkaTemplate;
+    public static final String PRODUCT_CREATED_TOPIC = "product-created";
 
-    public KafkaProducer(KafkaTemplate<String, ProductCreatedEvent> kafkaTemplate) {
+    private final KafkaTemplate<String, Object> kafkaTemplate;
+
+    public KafkaProducer(KafkaTemplate<String, Object> kafkaTemplate) {
         this.kafkaTemplate = kafkaTemplate;
     }
 
     public void sendProductCreatedEvent(ProductCreatedEvent event) {
-        kafkaTemplate.send("product-created", event);
+        kafkaTemplate.send(PRODUCT_CREATED_TOPIC, event.getSkuCode(), event);
     }
 }

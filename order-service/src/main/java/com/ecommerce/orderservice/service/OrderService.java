@@ -1,6 +1,7 @@
 package com.ecommerce.orderservice.service;
 
 import com.ecommerce.orderservice.client.InventoryServiceClient;
+import com.ecommerce.orderservice.dto.InventoryResponse;
 import com.ecommerce.orderservice.dto.OrderRequest;
 import com.ecommerce.orderservice.dto.OrderLineItemsDto;
 import com.ecommerce.orderservice.event.OrderPlacedEvent;
@@ -25,17 +26,22 @@ public class OrderService {
     private final OrderProducer orderProducer;
 
     public String placeOrder(OrderRequest orderRequest) {
-        // Check if all items are in stock
-        boolean allProductsInStock = orderRequest.getOrderLineItemsDtoList()
-                .stream()
-                .allMatch(item -> inventoryServiceClient.isInStock(item.getSkuCode()));
+        List<OrderLineItemsDto> orderedItems = orderRequest.getOrderLineItemsDtoList();
+        if (orderedItems == null || orderedItems.isEmpty()) {
+            throw new IllegalArgumentException("Order must contain at least one item.");
+        }
+
+        // Check stock for all items in a single call to inventory-service
+        List<String> skuCodes = orderedItems.stream().map(OrderLineItemsDto::getSkuCode).toList();
+        List<InventoryResponse> stock = inventoryServiceClient.isInStock(skuCodes);
+        boolean allProductsInStock = stock.size() == skuCodes.stream().distinct().count()
+                && stock.stream().allMatch(InventoryResponse::inStock);
 
         if (!allProductsInStock) {
             throw new IllegalArgumentException("One or more products are not in stock. Please try again later.");
         }
 
         // Proceed with saving the order
-        List<OrderLineItemsDto> orderedItems = orderRequest.getOrderLineItemsDtoList();
         Order order = Order.builder()
                 .orderNumber(UUID.randomUUID().toString())
                 .orderDate(LocalDateTime.now())

@@ -38,7 +38,7 @@ public class ProductController {
 
     @GetMapping("/validate")
     public boolean isProductValid(@RequestParam String skuCode) {
-        return productService.isProductExists(skuCode);
+        return service.isProductExists(skuCode);
     }
 
 }

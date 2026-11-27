@@ -20,6 +20,8 @@ public class Cart {
 
     private String userId; // Identify whose cart
 
+    // @Builder.Default: without it Lombok's builder ignores the initializer and items is null.
+    @Builder.Default
     @OneToMany(mappedBy = "cart", cascade = CascadeType.ALL, orphanRemoval = true)
     private List<CartItem> items = new ArrayList<>();
 }

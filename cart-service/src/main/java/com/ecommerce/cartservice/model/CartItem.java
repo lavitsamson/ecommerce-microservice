@@ -1,5 +1,6 @@
 package com.ecommerce.cartservice.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
 import lombok.*;
 
@@ -18,6 +19,8 @@ public class CartItem {
     private String skuCode;
     private Integer quantity;
 
+    // Back-reference to the owning cart; ignored in JSON to avoid infinite Cart <-> CartItem recursion.
+    @JsonIgnore
     @ManyToOne
     @JoinColumn(name = "cart_id")
     private Cart cart;

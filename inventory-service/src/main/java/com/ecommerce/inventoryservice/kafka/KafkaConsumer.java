@@ -22,7 +22,7 @@ public class KafkaConsumer {
         // Add new inventory record
         Inventory inventory = Inventory.builder()
                 .skuCode(event.getSkuCode())
-                .quantity(event.getQuantity()) // Default quantity or whatever logic
+                .quantity(event.getQuantity() != null ? event.getQuantity() : 0)
                 .build();
 
         inventoryRepository.save(inventory);
