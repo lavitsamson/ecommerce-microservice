@@ -36,10 +36,12 @@ public class CartService {
                 .filter(i -> i.getSkuCode().equals(sku))
                 .findFirst()
                 .orElse(null);
-        int newQuantity = (item != null ? item.getQuantity() : 0) + quantity;
-        if (newQuantity > MAX_QUANTITY_PER_ITEM) {
+        int current = item != null ? item.getQuantity() : 0;
+        // Compare against the remaining headroom instead of adding first, so the sum can never overflow.
+        if (quantity < 1 || quantity > MAX_QUANTITY_PER_ITEM - current) {
             throw new InvalidCartException("At most " + MAX_QUANTITY_PER_ITEM + " units per product");
         }
+        int newQuantity = current + quantity;
 
         if (item != null) {
             item.setQuantity(newQuantity);

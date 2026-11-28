@@ -17,16 +17,23 @@ updates:
       - dependency-name: "org.springframework.cloud:*"
         update-types: [version-update:semver-major]
 
-  # Base images in the Dockerfile and docker-compose.yml.
+  # Base images in the Dockerfile and docker-compose.yml. Major versions (Java 21 -> 25, MySQL 8.4 LTS ->
+  # next track, Kafka 3 -> 4) are deliberate upgrades, not routine bumps.
   - package-ecosystem: docker
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: "*"
+        update-types: [version-update:semver-major]
 
   - package-ecosystem: docker-compose
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: "*"
+        update-types: [version-update:semver-major]
 
   - package-ecosystem: github-actions
     directory: /
