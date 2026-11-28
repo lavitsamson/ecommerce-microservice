@@ -5,7 +5,7 @@
 # docker-compose.yml does this for all services.
 
 # ---- build: compile one module of the Maven reactor ---------------------------------------
-FROM eclipse-temurin:21-jdk AS build
+FROM eclipse-temurin:25-jdk AS build
 WORKDIR /src
 
 # Maven wrapper + all POMs first: the reactor needs every module's POM to resolve the build.
@@ -34,7 +34,7 @@ RUN --mount=type=cache,target=/root/.m2 \
 RUN java -Djarmode=tools -jar /app.jar extract --layers --launcher --destination /extracted
 
 # ---- runtime: JRE only, non-root -----------------------------------------------------------
-FROM eclipse-temurin:21-jre-alpine
+FROM eclipse-temurin:25-jre-alpine
 RUN addgroup -S app && adduser -S -G app app
 WORKDIR /app
 
