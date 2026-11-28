@@ -19,17 +19,26 @@ public class Order {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
+    @Column(nullable = false, unique = true, length = 64, updatable = false)
     private String orderNumber;
 
     /** Id of the user who placed the order (from the verified JWT, via the gateway). */
-    @Column(length = 64)
+    @Column(nullable = false, length = 64, updatable = false)
     private String userId;
 
-    @Column(precision = 19, scale = 2)
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 16)
+    private OrderStatus status;
+
+    /** Why the order was cancelled; null otherwise. */
+    private String statusReason;
+
+    @Column(nullable = false, precision = 19, scale = 2)
     private BigDecimal totalAmount;
 
     @OneToMany(cascade = CascadeType.ALL)
     private List<OrderLineItems> orderLineItemsList;
 
+    @Column(nullable = false)
     private LocalDateTime orderDate;
 }

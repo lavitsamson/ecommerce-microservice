@@ -24,7 +24,7 @@ spring:
       properties:
         # Send a logical type id instead of this service's class name, so consumers
         # can map it to their own event class.
-        "[spring.json.type.mapping]": productCreated:product_service.event.ProductCreatedEvent
+        "[spring.json.type.mapping]": productCreated:product_service.event.ProductCreatedEvent,productDeleted:product_service.event.ProductDeletedEvent
 
 eureka:
   client:

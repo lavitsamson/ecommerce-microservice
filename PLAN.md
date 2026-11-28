@@ -66,21 +66,23 @@ Phases are ordered so that each one leaves the system in a runnable state. Do no
 - [x] CORS config on the gateway for the frontend origin.
 - [x] Also: `GET /api/users/me`, bootstrap admin via `ADMIN_EMAIL`/`ADMIN_PASSWORD`, emails normalised to lowercase, timing-safe login for unknown emails, path-traversal rejection at the gateway, 400/404/409 in auth and product, `/api/products/prices` batch endpoint.
 
-## Phase 3 — Correctness & data integrity (2–3 days)
+## Phase 3 — Correctness & data integrity (2–3 days) ✅ done 2026-11-28
 
-- [ ] `@RestControllerAdvice` per service with custom exceptions → proper 400/404/409.
+- [x] `@RestControllerAdvice` per service with custom exceptions → RFC 9457 problem details: 400/404/409, Feign failures → 503, unexpected → 500 without internals. Handlers extend `ResponseEntityExceptionHandler`, so standard MVC errors are covered too.
 - [x] `ProductService.getProductById` → 404 instead of `null` (done in Phase 2).
-- [ ] Unique constraint on `skuCode` (Product, Inventory); make `product-created` consumer idempotent (upsert).
-- [ ] Atomic stock deduction: `@Modifying @Query("update Inventory i set i.quantity = i.quantity - :q where i.skuCode = :sku and i.quantity >= :q")`, or `@Version` optimistic locking.
-- [ ] Stock check must consider **quantity**, not just `> 0`.
-- [ ] Order saga: order starts `PENDING` → inventory replies `StockReserved` / `StockRejected` → order becomes `CONFIRMED` / `CANCELLED`.
-- [ ] `@Transactional` on service write methods; consider the transactional outbox for DB+Kafka atomicity.
-- [ ] Single source of truth for stock (inventory); remove or stop trusting `Product.stock`.
-- [ ] Propagate product update/delete events to inventory.
-- [ ] Cart: merge same SKU (increment quantity), validate `quantity >= 1`, `@Transactional`.
-- [ ] Use `BigDecimal` for prices everywhere.
-- [ ] Bean Validation annotations on all request DTOs.
-- [ ] Fix `Location` header after register (or add `GET /api/users/{id}` / `/me`).
+- [x] Unique constraint on `skuCode` (Product, Inventory). Product-created consumer is idempotent (skip if the row exists), and so is delete.
+- [x] Atomic stock deduction: rows locked with `SELECT … FOR UPDATE` in SKU order (no deadlocks), all-or-nothing per order. Verified with 5 concurrent orders for 1 unit: exactly 1 confirmed.
+- [x] Stock check considers **quantity** (inventory returns `quantity`; order-service compares per SKU, duplicate lines summed).
+- [x] Order saga: `PENDING` → inventory replies `StockReserved` / `StockRejected` on `stock-reservation-result` → `CONFIRMED` / `CANCELLED` (+ reason). Idempotent on both sides (reservation record per order number; transitions only from `PENDING`). Replaces the per-line `stock-deduct-topic`.
+- [x] `@Transactional` on service write methods. Kafka events are published **after commit** via `@TransactionalEventListener`.
+- [ ] → **Phase 8:** Transactional outbox, so an event is not lost if Kafka is down right after a commit. Also order cancellation that releases reserved stock.
+- [x] Single source of truth for stock: `Product.stock` removed. `initialStock` on create goes to inventory via the event. Admin `PUT /api/inventory/{sku}` sets stock.
+- [x] Product update (`PUT /api/products/{id}`, SKU immutable, so inventory needs no event) and delete → `ProductDeleted`. Created and deleted events share the `product-events` topic keyed by SKU, so they stay in order.
+- [x] Cart: merge same SKU (max 100 per SKU), `quantity >= 1`, `@Transactional`, one cart per user and one line per SKU (unique constraints), `CartResponse` DTO, empty cart instead of 404, idempotent remove.
+- [x] `BigDecimal` for prices everywhere (entity `DECIMAL(19,2)`, DTOs, Feign).
+- [x] Bean Validation on all request DTOs / params (SKU pattern, price digits, batch size limits).
+- [x] `Location` header after register (done in Phase 2: `/api/users/me`).
+- Note: `ddl-auto: update` doesn't change existing columns. Drop the dev databases after this upgrade.
 
 ## Phase 4 — Docker (1–2 days)
 

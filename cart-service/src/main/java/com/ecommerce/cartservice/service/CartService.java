@@ -1,52 +1,66 @@
 package com.ecommerce.cartservice.service;
 
 import com.ecommerce.cartservice.client.ProductServiceClient;
+import com.ecommerce.cartservice.dto.CartResponse;
+import com.ecommerce.cartservice.exception.InvalidCartException;
+import com.ecommerce.cartservice.exception.NotFoundException;
 import com.ecommerce.cartservice.model.Cart;
 import com.ecommerce.cartservice.model.CartItem;
 import com.ecommerce.cartservice.repository.CartRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 @RequiredArgsConstructor
 public class CartService {
 
+    /** Same per-line limit as order-service. */
+    public static final int MAX_QUANTITY_PER_ITEM = 100;
+
     private final CartRepository cartRepository;
     private final ProductServiceClient productServiceClient;
 
-    public Cart addItemToCart(String userId, String skuCode, int quantity) {
-        // Check if product exists
-        boolean productExists = productServiceClient.isProductValid(skuCode);
-
-        if (!productExists) {
-            throw new RuntimeException("Product with SKU: " + skuCode + " not found!");
+    /** Adds the SKU, or increases its quantity if it is already in the cart. */
+    @Transactional
+    public CartResponse addItemToCart(String userId, String skuCode, int quantity) {
+        String sku = skuCode.trim();
+        if (!productServiceClient.isProductValid(sku)) {
+            throw new NotFoundException("Product with SKU " + sku + " not found");
         }
 
         Cart cart = cartRepository.findByUserId(userId)
-                .orElse(Cart.builder()
-                        .userId(userId)
-                        .build());
+                .orElseGet(() -> cartRepository.save(Cart.builder().userId(userId).build()));
 
-        CartItem item = CartItem.builder()
-                .skuCode(skuCode)
-                .quantity(quantity)
-                .cart(cart)
-                .build();
+        CartItem item = cart.getItems().stream()
+                .filter(i -> i.getSkuCode().equals(sku))
+                .findFirst()
+                .orElse(null);
+        int newQuantity = (item != null ? item.getQuantity() : 0) + quantity;
+        if (newQuantity > MAX_QUANTITY_PER_ITEM) {
+            throw new InvalidCartException("At most " + MAX_QUANTITY_PER_ITEM + " units per product");
+        }
 
-        cart.getItems().add(item);
-        return cartRepository.save(cart);
+        if (item != null) {
+            item.setQuantity(newQuantity);
+        } else {
+            cart.getItems().add(CartItem.builder().skuCode(sku).quantity(newQuantity).cart(cart).build());
+        }
+        return CartResponse.from(cart);
     }
 
-    public Cart getCart(String userId) {
+    /** A user without a cart simply has an empty one. */
+    @Transactional(readOnly = true)
+    public CartResponse getCart(String userId) {
         return cartRepository.findByUserId(userId)
-                .orElseThrow(() -> new RuntimeException("Cart not found"));
+                .map(CartResponse::from)
+                .orElseGet(() -> CartResponse.empty(userId));
     }
 
+    /** Idempotent: removing a SKU that is not in the cart is not an error. */
+    @Transactional
     public void removeItemFromCart(String userId, String skuCode) {
-        Cart cart = cartRepository.findByUserId(userId)
-                .orElseThrow(() -> new RuntimeException("Cart not found"));
-
-        cart.getItems().removeIf(item -> item.getSkuCode().equals(skuCode));
-        cartRepository.save(cart);
+        cartRepository.findByUserId(userId)
+                .ifPresent(cart -> cart.getItems().removeIf(item -> item.getSkuCode().equals(skuCode.trim())));
     }
 }

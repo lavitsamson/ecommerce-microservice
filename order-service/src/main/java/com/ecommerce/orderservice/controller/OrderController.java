@@ -22,6 +22,7 @@ public class OrderController {
 
     private final OrderService orderService;
 
+    /** Returns 201 with status PENDING; poll {@code GET /api/order/{orderNumber}} for CONFIRMED / CANCELLED. */
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public OrderResponse placeOrder(@RequestHeader(USER_ID_HEADER) String userId,
@@ -32,5 +33,10 @@ public class OrderController {
     @GetMapping
     public List<OrderResponse> myOrders(@RequestHeader(USER_ID_HEADER) String userId) {
         return orderService.getOrders(userId);
+    }
+
+    @GetMapping("/{orderNumber}")
+    public OrderResponse myOrder(@RequestHeader(USER_ID_HEADER) String userId, @PathVariable String orderNumber) {
+        return orderService.getOrder(userId, orderNumber);
     }
 }

@@ -1,16 +1,5 @@
 package product_service.event;
 
-import lombok.AllArgsConstructor;
-import lombok.Data;
-import lombok.NoArgsConstructor;
-
-import java.math.BigDecimal;
-
-@Data
-@AllArgsConstructor
-@NoArgsConstructor
-public class ProductCreatedEvent {
-    private String skuCode;
-    private Integer quantity;
-    private Double price;
+/** Published on {@code product-events}; inventory-service creates the stock row from it. */
+public record ProductCreatedEvent(String skuCode, int quantity) {
 }

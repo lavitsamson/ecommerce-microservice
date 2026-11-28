@@ -28,7 +28,13 @@ spring:
         "[spring.deserializer.value.delegate.class]": org.springframework.kafka.support.serializer.JsonDeserializer
         "[spring.json.trusted.packages]": com.ecommerce.inventoryservice.event
         # Logical type ids sent by product-service and order-service -> local classes.
-        "[spring.json.type.mapping]": productCreated:com.ecommerce.inventoryservice.event.ProductCreatedEvent,stockDeduct:com.ecommerce.inventoryservice.event.StockDeductEvent
+        "[spring.json.type.mapping]": productCreated:com.ecommerce.inventoryservice.event.ProductCreatedEvent,productDeleted:com.ecommerce.inventoryservice.event.ProductDeletedEvent,orderPlaced:com.ecommerce.inventoryservice.event.OrderPlacedEvent
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      properties:
+        # Saga replies to order-service, sent with logical type ids.
+        "[spring.json.type.mapping]": stockReserved:com.ecommerce.inventoryservice.event.StockReservedEvent,stockRejected:com.ecommerce.inventoryservice.event.StockRejectedEvent
 
 eureka:
   client:

@@ -1,13 +1,16 @@
 package product_service.service;
 
-import org.springframework.http.HttpStatus;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.web.server.ResponseStatusException;
 import product_service.dto.ProductPriceResponse;
 import product_service.dto.ProductRequest;
-import product_service.event.KafkaProducer;
+import product_service.dto.ProductResponse;
+import product_service.dto.ProductUpdateRequest;
 import product_service.event.ProductCreatedEvent;
+import product_service.event.ProductDeletedEvent;
+import product_service.exception.ConflictException;
+import product_service.exception.NotFoundException;
 import product_service.model.Product;
 import product_service.repository.ProductRepository;
 
@@ -16,53 +19,59 @@ import java.util.List;
 @Service
 public class ProductService {
     private final ProductRepository repository;
-    private final KafkaProducer kafkaProducer;
+    private final ApplicationEventPublisher events;
 
-    public ProductService(ProductRepository repository, KafkaProducer kafkaProducer) {
+    public ProductService(ProductRepository repository, ApplicationEventPublisher events) {
         this.repository = repository;
-        this.kafkaProducer = kafkaProducer;
+        this.events = events;
     }
 
     @Transactional(readOnly = true)
-    public List<Product> getAllProducts() {
-        return repository.findAll();
+    public List<ProductResponse> getAllProducts() {
+        return repository.findAll().stream().map(ProductResponse::from).toList();
     }
 
     @Transactional(readOnly = true)
-    public Product getProductById(Long id) {
-        return repository.findById(id)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Product not found"));
+    public ProductResponse getProductById(Long id) {
+        return ProductResponse.from(find(id));
     }
 
+    /** Kafka events are queued here and sent by KafkaProducer after the commit. */
     @Transactional
-    public Product createProduct(ProductRequest request) {
+    public ProductResponse createProduct(ProductRequest request) {
         String skuCode = request.skuCode().trim();
         if (repository.existsBySkuCode(skuCode)) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "A product with this SKU already exists");
+            throw new ConflictException("A product with this SKU already exists");
         }
 
-        Product savedProduct = repository.save(Product.builder()
+        // saveAndFlush: a concurrent insert of the same SKU fails here on the unique constraint (-> 409).
+        Product saved = repository.saveAndFlush(Product.builder()
                 .name(request.name().trim())
                 .description(request.description())
                 .price(request.price())
-                .stock(request.stock())
                 .skuCode(skuCode)
                 .build());
 
-        kafkaProducer.sendProductCreatedEvent(new ProductCreatedEvent(
-                savedProduct.getSkuCode(),
-                savedProduct.getStock(),
-                savedProduct.getPrice()
-        ));
-        return savedProduct;
+        int initialStock = request.initialStock() != null ? request.initialStock() : 0;
+        events.publishEvent(new ProductCreatedEvent(saved.getSkuCode(), initialStock));
+        return ProductResponse.from(saved);
+    }
+
+    /** Updates catalogue data only; inventory stores none of it, so no event is needed. */
+    @Transactional
+    public ProductResponse updateProduct(Long id, ProductUpdateRequest request) {
+        Product product = find(id);
+        product.setName(request.name().trim());
+        product.setDescription(request.description());
+        product.setPrice(request.price());
+        return ProductResponse.from(product);
     }
 
     @Transactional
     public void deleteProduct(Long id) {
-        if (!repository.existsById(id)) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Product not found");
-        }
-        repository.deleteById(id);
+        Product product = find(id);
+        repository.delete(product);
+        events.publishEvent(new ProductDeletedEvent(product.getSkuCode()));
     }
 
     @Transactional(readOnly = true)
@@ -76,5 +85,9 @@ public class ProductService {
         return repository.findBySkuCodeIn(skuCodes).stream()
                 .map(p -> new ProductPriceResponse(p.getSkuCode(), p.getPrice()))
                 .toList();
+    }
+
+    private Product find(Long id) {
+        return repository.findById(id).orElseThrow(() -> new NotFoundException("Product not found"));
     }
 }

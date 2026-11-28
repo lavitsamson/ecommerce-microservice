@@ -1,11 +1,14 @@
 package product_service.controller;
 
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.Size;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 import product_service.dto.ProductPriceResponse;
 import product_service.dto.ProductRequest;
-import product_service.model.Product;
+import product_service.dto.ProductResponse;
+import product_service.dto.ProductUpdateRequest;
 import product_service.service.ProductService;
 
 import java.util.List;
@@ -24,19 +27,24 @@ public class ProductController {
     }
 
     @GetMapping
-    public List<Product> getAll() {
+    public List<ProductResponse> getAll() {
         return service.getAllProducts();
     }
 
     @GetMapping("/{id}")
-    public Product getOne(@PathVariable Long id) {
+    public ProductResponse getOne(@PathVariable Long id) {
         return service.getProductById(id);
     }
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    public Product create(@Valid @RequestBody ProductRequest request) {
+    public ProductResponse create(@Valid @RequestBody ProductRequest request) {
         return service.createProduct(request);
+    }
+
+    @PutMapping("/{id}")
+    public ProductResponse update(@PathVariable Long id, @Valid @RequestBody ProductUpdateRequest request) {
+        return service.updateProduct(id, request);
     }
 
     @DeleteMapping("/{id}")
@@ -52,7 +60,7 @@ public class ProductController {
 
     /** Batch price lookup: GET /api/products/prices?skuCode=a&skuCode=b (used by order-service). */
     @GetMapping("/prices")
-    public List<ProductPriceResponse> getPrices(@RequestParam List<String> skuCode) {
+    public List<ProductPriceResponse> getPrices(@RequestParam @NotEmpty @Size(max = 100) List<String> skuCode) {
         return service.getPrices(skuCode);
     }
 }

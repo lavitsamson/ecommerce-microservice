@@ -10,7 +10,7 @@ import product_service.event.KafkaProducer;
 public class KafkaTopicConfig {
 
     @Bean
-    public NewTopic productCreatedTopic() {
-        return TopicBuilder.name(KafkaProducer.PRODUCT_CREATED_TOPIC).build();
+    public NewTopic productEventsTopic() {
+        return TopicBuilder.name(KafkaProducer.PRODUCT_EVENTS_TOPIC).build();
     }
 }

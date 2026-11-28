@@ -4,7 +4,7 @@ A microservice-based e-commerce backend built with Java 21, Spring Boot 3.5 and 
 Each business capability runs as its own service with its own MySQL database (database-per-service).
 Clients talk only to the API gateway. Services find each other through Eureka, call each other synchronously with OpenFeign, and publish events to each other asynchronously through Kafka.
 
-> Status: work in progress. See [PLAN.md](PLAN.md) for the improvement roadmap. Security hardening is in Phase 2.
+> Status: work in progress. See [PLAN.md](PLAN.md) for the improvement roadmap (Phases 0–3 done).
 
 ## Architecture
 
@@ -17,11 +17,13 @@ Clients talk only to the API gateway. Services find each other through Eureka, c
    ▼          ▼         ▼           ▼             ▼
  auth      product   inventory    cart          order
  :8081      :8082     :8083       :8085         :8084
-              │          ▲  ▲        │ Feign       │ Feign
-              │          │  └────────┼─────────────┤ (stock check)
-              │          │           └─▶ product   │
-              │  Kafka   │  Kafka                  │
-              └─product-created     stock-deduct-topic ◀┘
+                         ▲           │ Feign       │ Feign
+                         └───────────┼─────────────┤ (stock pre-check)
+                                     └─▶ product ◀─┘ (prices)
+
+ Kafka:  product   ── product-events ───────────▶ inventory
+         order     ── orderPlacedTopic ─────────▶ inventory
+         inventory ── stock-reservation-result ─▶ order
 
  eureka-server :8761  (service registry)
 ```
@@ -31,10 +33,21 @@ Clients talk only to the API gateway. Services find each other through Eureka, c
 | eureka-server | 8761 | – | Service registry |
 | api-gateway | 8080 | – | Single entry point and routing |
 | auth-service | 8081 | `ecommerce_auth_db` | Register, login, issue JWT |
-| product-service | 8082 | `ecommerce_product_db` | Product catalogue; publishes `product-created` |
-| inventory-service | 8083 | `ecommerce_inventory_db` | Stock per SKU; consumes `product-created`, `stock-deduct-topic` |
-| order-service | 8084 | `ecommerce_order_db` | Places orders; checks stock; publishes `orderPlacedTopic`, `stock-deduct-topic` |
+| product-service | 8082 | `ecommerce_product_db` | Product catalogue (name, description, price); publishes `product-events` |
+| inventory-service | 8083 | `ecommerce_inventory_db` | Stock per SKU (single source of truth); consumes `product-events`, `orderPlacedTopic`; publishes `stock-reservation-result` |
+| order-service | 8084 | `ecommerce_order_db` | Places orders (saga); publishes `orderPlacedTopic`; consumes `stock-reservation-result` |
 | cart-service | 8085 | `ecommerce_cart_db` | Shopping cart; validates products |
+
+### Order flow (saga)
+
+1. `POST /api/order`: order-service fetches prices from product-service and pre-checks quantities with inventory-service (fast 400/409 for the client). Then it stores the order as **`PENDING`** and returns 201.
+2. After the commit, it publishes `OrderPlaced {orderNumber, items}` to `orderPlacedTopic`.
+3. inventory-service locks the SKU rows (`SELECT … FOR UPDATE`, in SKU order) and deducts stock for **every line or none**. It records the outcome per order number, so a redelivered event is never applied twice. Then it replies `StockReserved` or `StockRejected {reason}` on `stock-reservation-result`.
+4. order-service moves the order to **`CONFIRMED`** or **`CANCELLED`** (only from `PENDING`, so duplicate replies are harmless). Clients poll `GET /api/order/{orderNumber}`.
+
+The pre-check is only advisory. The reservation in step 3 is what prevents overselling: of several concurrent orders for the last unit, exactly one is confirmed.
+
+Kafka events are sent only after the database transaction commits (`@TransactionalEventListener`), so no service hears about rolled-back data. All messages are keyed: product events by SKU, order messages by order number. That keeps the events for one entity in order.
 
 ## Prerequisites
 
@@ -73,7 +86,7 @@ Copy `.env.example` to `.env` and set `JWT_SECRET` (e.g. `openssl rand -base64 6
 
 - **Authentication at the gateway.** Every route except the public ones needs `Authorization: Bearer <jwt>`. The gateway verifies the signature and expiry, then forwards `X-User-Id`, `X-User-Email` and `X-User-Role` to the service. It always removes any `X-User-*` headers the client sent, so they can't be spoofed.
 - **Public:** `POST /api/users/register`, `POST /api/users/login`, `GET /api/products/**`.
-- **Admin only:** writes to `/api/products/**`. Registration always creates `CUSTOMER` accounts. The first admin comes from `ADMIN_EMAIL` / `ADMIN_PASSWORD`.
+- **Admin only:** writes to `/api/products/**` and `/api/inventory/**`. Registration always creates `CUSTOMER` accounts. The first admin comes from `ADMIN_EMAIL` / `ADMIN_PASSWORD`.
 - **Per-user data:** cart and order use the gateway's `X-User-Id`, so a user can only see their own cart and orders.
 - **Server-side prices:** order-service fetches prices from product-service and ignores any price the client sends.
 - **Login protection:** 5 failed attempts lock an account for 15 minutes (HTTP 429). Passwords must be 8–72 characters and are hashed with BCrypt.
@@ -114,15 +127,20 @@ Auth column: 🌐 public · 🔑 any logged-in user · 👑 ADMIN
 | GET | `/api/products/{id}` | 🌐 | Get one product (404 if missing) |
 | GET | `/api/products/validate?skuCode=` | 🌐 | Does the SKU exist? |
 | GET | `/api/products/prices?skuCode=a&skuCode=b` | 🌐 | Prices by SKU |
-| POST | `/api/products` | 👑 | Create `{name, description, price, stock, skuCode}` → 201 (409 on duplicate SKU) |
-| DELETE | `/api/products/{id}` | 👑 | Delete → 204 |
-| GET | `/api/inventory?skuCode=a&skuCode=b` | 🔑 | Batch stock check |
-| GET | `/api/inventory/{skuCode}` | 🔑 | Single stock check |
-| POST | `/api/cart/add?skuCode=&quantity=` | 🔑 | Add item to *my* cart (quantity 1–100) |
-| GET | `/api/cart` | 🔑 | *My* cart |
-| DELETE | `/api/cart/remove?skuCode=` | 🔑 | Remove item → 204 |
-| POST | `/api/order` | 🔑 | Place order `{orderLineItemsDtoList:[{skuCode, quantity}]}` → 201 `{orderNumber, totalAmount, items…}` |
+| POST | `/api/products` | 👑 | Create `{name, description?, price, skuCode, initialStock?}` → 201 (409 on duplicate SKU). `initialStock` goes to inventory |
+| PUT | `/api/products/{id}` | 👑 | Update `{name, description?, price}` (the SKU is immutable) |
+| DELETE | `/api/products/{id}` | 👑 | Delete → 204; inventory row removed via Kafka |
+| GET | `/api/inventory?skuCode=a&skuCode=b` | 🔑 | Batch stock `[{skuCode, inStock, quantity}]` (unknown SKU → quantity 0) |
+| GET | `/api/inventory/{skuCode}` | 🔑 | Stock of one SKU (404 if unknown) |
+| PUT | `/api/inventory/{skuCode}` | 👑 | Set stock level `{quantity}` |
+| POST | `/api/cart/add?skuCode=&quantity=` | 🔑 | Add item to *my* cart. Same SKU again increases the quantity (max 100 per SKU; 404 unknown product) |
+| GET | `/api/cart` | 🔑 | *My* cart `{userId, items:[{skuCode, quantity}]}` (empty if none) |
+| DELETE | `/api/cart/remove?skuCode=` | 🔑 | Remove item → 204 (idempotent) |
+| POST | `/api/order` | 🔑 | Place order `{orderLineItemsDtoList:[{skuCode, quantity}]}` → 201 `{orderNumber, status: PENDING, totalAmount, items…}`. 400 unknown SKU, 409 insufficient stock |
 | GET | `/api/order` | 🔑 | *My* orders, newest first |
+| GET | `/api/order/{orderNumber}` | 🔑 | One of *my* orders: `status` is `PENDING`, `CONFIRMED` or `CANCELLED` (+ `statusReason`) |
+
+**Errors** use [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details (`application/problem+json`): `{type, title, status, detail, instance}`. Validation failures add `errors: {field: message}`. Status codes: 400 invalid input · 401/403 at the gateway · 404 not found · 409 conflict (duplicate, out of stock) · 503 a downstream service is unavailable · 500 unexpected (no stack traces). Prices are `BigDecimal` (2 decimals) end to end.
 
 ### Example flow
 
@@ -132,7 +150,7 @@ G=http://localhost:8080; J='Content-Type: application/json'
 # admin (from ADMIN_EMAIL / ADMIN_PASSWORD) creates a product
 ADMIN=$(curl -s -H "$J" -d '{"email":"admin@example.com","password":"<ADMIN_PASSWORD>"}' $G/api/users/login | sed -E 's/.*"token":"([^"]+)".*/\1/')
 curl -H "$J" -H "Authorization: Bearer $ADMIN" $G/api/products \
-     -d '{"name":"Phone","description":"Smartphone","price":499.0,"stock":5,"skuCode":"SKU-PHONE"}'
+     -d '{"name":"Phone","description":"Smartphone","price":499.00,"initialStock":5,"skuCode":"SKU-PHONE"}'
 
 # customer registers, logs in, shops
 curl -H "$J" $G/api/users/register -d '{"name":"Alice","email":"alice@example.com","password":"Passw0rd!"}'
@@ -141,7 +159,7 @@ A="Authorization: Bearer $TOKEN"
 curl -H "$A" "$G/api/inventory?skuCode=SKU-PHONE"              # inventory created via Kafka
 curl -X POST -H "$A" "$G/api/cart/add?skuCode=SKU-PHONE&quantity=2"
 curl -H "$J" -H "$A" $G/api/order -d '{"orderLineItemsDtoList":[{"skuCode":"SKU-PHONE","quantity":2}]}'
-curl -H "$A" $G/api/order                                       # my orders
+curl -H "$A" $G/api/order                                       # my orders: PENDING, then CONFIRMED a moment later
 curl -H "$A" "$G/api/inventory/SKU-PHONE"                       # stock reduced 5 -> 3
 ```
 
@@ -150,8 +168,8 @@ curl -H "$A" "$G/api/inventory/SKU-PHONE"                       # stock reduced 
 These are being addressed. See [PLAN.md](PLAN.md):
 
 - The services trust the gateway's identity headers but are still reachable directly on their ports. Phase 4 (Docker network isolation) fixes this.
-- Stock is deducted asynchronously, without reservation or compensation (Phase 3).
-- Errors outside auth/product (e.g. out of stock, cart not found) return generic 500 responses (Phase 3).
+- No transactional outbox: if Kafka is down right after a commit, that event is lost (e.g. an order stays `PENDING`). Cancelling a confirmed order (releasing stock) is not implemented.
+- The schema is managed by `ddl-auto: update`, which never alters or drops existing columns. After upgrading from an earlier version, drop the dev databases. Flyway is planned for Phase 8.
 - The `contextLoads` tests need MySQL, Kafka and Eureka to be running (Phase 6).
 
 ## Tech stack

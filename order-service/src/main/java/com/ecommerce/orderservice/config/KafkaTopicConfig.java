@@ -14,8 +14,9 @@ public class KafkaTopicConfig {
         return TopicBuilder.name(OrderProducer.ORDER_PLACED_TOPIC).build();
     }
 
+    /** Produced by inventory-service; declared here too so the listener can start first. */
     @Bean
-    public NewTopic stockDeductTopic() {
-        return TopicBuilder.name(OrderProducer.STOCK_DEDUCT_TOPIC).build();
+    public NewTopic stockReservationResultTopic() {
+        return TopicBuilder.name(OrderProducer.STOCK_RESERVATION_RESULT_TOPIC).build();
     }
 }

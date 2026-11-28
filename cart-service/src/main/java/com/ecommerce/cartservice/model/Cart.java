@@ -6,6 +6,7 @@ import lombok.*;
 import java.util.ArrayList;
 import java.util.List;
 
+/** One cart per user. */
 @Entity
 @Getter
 @Setter
@@ -18,7 +19,8 @@ public class Cart {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    private String userId; // Identify whose cart
+    @Column(nullable = false, unique = true, length = 64, updatable = false)
+    private String userId;
 
     // @Builder.Default: without it Lombok's builder ignores the initializer and items is null.
     @Builder.Default

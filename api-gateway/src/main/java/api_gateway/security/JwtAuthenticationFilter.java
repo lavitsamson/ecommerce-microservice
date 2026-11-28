@@ -69,7 +69,9 @@ public class JwtAuthenticationFilter implements GlobalFilter, Ordered {
     /** Require the ADMIN role. */
     private static final List<Rule> ADMIN_ONLY = List.of(
             rule("/api/products", WRITE_METHODS),
-            rule("/api/products/**", WRITE_METHODS)
+            rule("/api/products/**", WRITE_METHODS),
+            rule("/api/inventory", WRITE_METHODS),
+            rule("/api/inventory/**", WRITE_METHODS)
     );
 
     private final JwtValidator jwtValidator;

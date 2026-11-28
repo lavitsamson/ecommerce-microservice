@@ -1,10 +1,11 @@
 package com.ecommerce.cartservice.controller;
 
-import com.ecommerce.cartservice.model.Cart;
+import com.ecommerce.cartservice.dto.CartResponse;
 import com.ecommerce.cartservice.service.CartService;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
@@ -23,14 +24,14 @@ public class CartController {
     private final CartService cartService;
 
     @PostMapping("/add")
-    public Cart addItem(@RequestHeader(USER_ID_HEADER) String userId,
-                        @RequestParam @NotBlank String skuCode,
-                        @RequestParam @Min(1) @Max(100) int quantity) {
+    public CartResponse addItem(@RequestHeader(USER_ID_HEADER) String userId,
+                                @RequestParam @NotBlank @Size(max = 64) String skuCode,
+                                @RequestParam @Min(1) @Max(CartService.MAX_QUANTITY_PER_ITEM) int quantity) {
         return cartService.addItemToCart(userId, skuCode, quantity);
     }
 
     @GetMapping
-    public Cart getCart(@RequestHeader(USER_ID_HEADER) String userId) {
+    public CartResponse getCart(@RequestHeader(USER_ID_HEADER) String userId) {
         return cartService.getCart(userId);
     }
 

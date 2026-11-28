@@ -1,4 +1,6 @@
 package product_service.dto;
 
-public record ProductPriceResponse(String skuCode, Double price) {
+import java.math.BigDecimal;
+
+public record ProductPriceResponse(String skuCode, BigDecimal price) {
 }
