@@ -54,7 +54,7 @@ services:
       test: ["CMD-SHELL", "mysqladmin ping --protocol=tcp -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
 
   kafka:
-    image: apache/kafka:3.9.1
+    image: apache/kafka:4.3.1
     restart: unless-stopped
     networks: [backend]
     environment:
