@@ -21,13 +21,22 @@ COPY order-service/pom.xml order-service/
 # A Windows checkout may have CRLF line endings, which break the shell script.
 RUN sed -i 's/\r$//' mvnw && chmod +x mvnw
 
+# Download Maven itself once, into an image layer outside the shared cache below. This layer is
+# identical for every service, so parallel builds reuse it instead of unpacking Maven concurrently.
+ENV MAVEN_USER_HOME=/opt/maven-wrapper
+RUN ./mvnw -B -q --version
+
 ARG SERVICE
 RUN test -n "$SERVICE" || (echo "Build with --build-arg SERVICE=<module>" && false)
 COPY ${SERVICE}/src ${SERVICE}/src
 
-# The Maven repository lives in a BuildKit cache, so dependencies are downloaded once for all images.
-RUN --mount=type=cache,target=/root/.m2 \
+# The Maven repository lives in a BuildKit cache shared by all images, so dependencies are
+# downloaded once. Named file locks make concurrent builds safe when they share the repository.
+RUN --mount=type=cache,target=/root/.m2/repository \
     ./mvnw -B -q -pl ${SERVICE} -am package -DskipTests \
+      -Dmaven.repo.local=/root/.m2/repository \
+      -Daether.syncContext.named.factory=file-lock \
+      -Daether.syncContext.named.nameMapper=file-gav \
  && cp ${SERVICE}/target/${SERVICE}-*.jar /app.jar
 
 # Split the fat jar into layers (dependencies change rarely, application code often).

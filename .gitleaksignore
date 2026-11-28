@@ -1,0 +1,4 @@
+# Findings reviewed and accepted (gitleaks fingerprints: commit:file:rule:line).
+# Dummy JWT secret used only by the tests; it never signs a real token.
+94ef29e8a335ad22f41e175693b4eaf1de964649:api-gateway/src/test/resources/application.properties:generic-api-key:4
+94ef29e8a335ad22f41e175693b4eaf1de964649:auth-service/src/test/resources/application.properties:generic-api-key:4
