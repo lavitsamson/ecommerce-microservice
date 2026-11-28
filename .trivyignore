@@ -1,0 +1,16 @@
+# Vulnerabilities accepted for now, with the reason. Used by the image scan in .github/workflows/ci.yml.
+# Each entry expires: after that date CI fails again and the decision must be revisited.
+#
+# These three are fixed only in Spring Framework 7 (Spring Boot 4); the 6.2 line used with Boot 3.5
+# has no open-source fix. None of the affected features is used in this project.
+# The real fix is the Spring Boot 4 migration (PLAN.md, Phase 5).
+
+# RCE via path handling in XsltView. No XSLT views: all services are JSON REST APIs.
+CVE-2026-47884 exp:2027-03-31
+
+# Stream corruption in Server-Sent Events with view fragments. No SSE endpoints, no view fragments.
+CVE-2026-47890 exp:2027-03-31
+
+# Header predicate bypass in WebFlux *functional endpoints* (RouterFunction). The gateway routes with
+# Spring Cloud Gateway route predicates, and authorisation is done in JwtAuthenticationFilter.
+CVE-2026-47892 exp:2027-03-31

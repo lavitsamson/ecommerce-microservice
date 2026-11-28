@@ -103,6 +103,7 @@ Phases are ordered so that each one leaves the system in a runnable state. Do no
 
 ## Phase 5 — Performance & resilience (1–2 days)
 
+- [ ] **Spring Boot 4 / Spring Framework 7 / Spring Cloud 2025.1 migration (priority).** Three Spring Framework CVEs (CVE-2026-47884, -47890, -47892) are fixed only in Framework 7. They are suppressed in `.trivyignore` until **2027-03-31**, because the affected features (XsltView, SSE view fragments, WebFlux functional endpoints) are unused. After that date CI fails again. When migrating, also remove the patch-version overrides in the root `pom.xml`.
 - [x] Batch inventory check (one Feign call per order, not per line item) — done in Phase 1
 - [ ] Same for cart product validation if multiple items.
 - [ ] Feign timeouts + Resilience4j circuit breaker/retry with fallbacks.
@@ -115,20 +116,24 @@ Phases are ordered so that each one leaves the system in a runnable state. Do no
 - [ ] Unit tests for every service class (JUnit 5 + Mockito): UserService, CartService, OrderService, InventoryService, consumers.
 - [ ] Controller slice tests (`@WebMvcTest`) incl. validation and error responses.
 - [ ] Gateway `AuthFilter` tests (valid/expired/missing/forged token, public paths).
-- [ ] Integration tests with **Testcontainers** (MySQL, Kafka) — replace the current `contextLoads` tests that need live infra.
-- [ ] Contract/E2E smoke test against `docker compose up` (the Phase 1 flow, scripted).
-- [ ] JaCoCo coverage report; target ≥ 70% on service layer.
+- [x] **Testcontainers** (MySQL, Kafka) for the `contextLoads` tests, so no live infrastructure is needed. `@ServiceConnection` + a `TestcontainersConfiguration` per service; Eureka is disabled in tests (done in Phase 7, required for CI). Next: real integration tests on the same setup.
+- [x] E2E smoke test against `docker compose up`: `scripts/e2e-smoke.sh`, 42 checks (done in Phase 4, runs in CI).
+- [~] JaCoCo coverage report per module (`target/site/jacoco`, uploaded by CI). Still to do: the ≥ 70 % service-layer target and a `check` rule once real tests exist.
 
-## Phase 7 — CI (1 day) — CD out of scope (not deploying anywhere)
+## Phase 7 — CI (1 day) — CD out of scope (not deploying anywhere) ✅ done 2026-11-28 (branch protection pending first green run)
 
-- [ ] `.github/workflows/ci.yml` — on PR & push to `main`:
-  1. checkout, `setup-java@v4` (Temurin 21, Maven cache)
-  2. `./mvnw -B verify` (all modules; Testcontainers works on `ubuntu-latest`)
-  3. upload test + JaCoCo reports
-  4. `docker compose build` to prove images build
-  5. optional: spin up compose and run the E2E smoke script
-- [ ] Security scanning in CI: Dependabot (`.github/dependabot.yml` for Maven, Docker, Actions), CodeQL, Trivy image scan, gitleaks secret scan.
-- [ ] Branch protection on `main`: require CI green.
+- [x] `.github/workflows/ci.yml`, on PRs, pushes to `main` and manual runs (a newer push cancels the run in progress). Three parallel jobs:
+  1. **Build and test:** `setup-java@v5` (Temurin 21, Maven cache) → `./mvnw -B verify` (Testcontainers) → upload surefire + JaCoCo reports
+  2. **Docker + E2E:** throwaway secrets in `.env` → `docker compose build` → `up --wait` → `scripts/e2e-smoke.sh` → container logs on failure → Trivy scan of every image → `down -v`
+  3. **Secret scan:** gitleaks over the full git history (clean locally: 16 commits, no leaks)
+- [x] Security scanning:
+  - Dependabot (`.github/dependabot.yml`): Maven (minor/patch grouped, Boot/Cloud majors ignored), Dockerfile, Compose, Actions
+  - CodeQL (`.github/workflows/codeql.yml`): Java + Actions, `security-extended` queries, also weekly
+  - Trivy fails the build on fixable CRITICAL CVEs; accepted exceptions are in `.trivyignore`, with reasons and expiry dates
+  - gitleaks
+- [x] First Trivy run found CRITICAL/HIGH CVEs in every image (Tomcat, Netty, Jackson, Bouncy Castle, FreeMarker, httpcore5, Guava, lz4, snappy). Fixed with same-minor patch overrides in the root `pom.xml`, and verified by the E2E run. Now 0 CRITICAL / 0 HIGH (with 3 documented exceptions).
+- [x] `mvnw` is now committed as executable (it was `100644`, which breaks `./mvnw` on Linux runners).
+- [ ] Branch protection on `main`: require the `Build and test`, `Docker images, end-to-end test, image scan` and `Secret scan` checks. Set it up after the first green run on GitHub.
 - **Deferred:** CD (image publishing to GHCR, deploy job) — revisit only if a deployment target is chosen.
 
 ## Phase 8 — Nice to have

@@ -4,7 +4,7 @@ A microservice-based e-commerce backend built with Java 21, Spring Boot 3.5 and 
 Each business capability runs as its own service with its own MySQL database (database-per-service).
 Clients talk only to the API gateway. Services find each other through Eureka, call each other synchronously with OpenFeign, and publish events to each other asynchronously through Kafka.
 
-> Status: work in progress. See [PLAN.md](PLAN.md) for the improvement roadmap (Phases 0–4 done).
+> Status: work in progress. See [PLAN.md](PLAN.md) for the improvement roadmap (Phases 0–4 and 7 done).
 
 ## Architecture
 
@@ -118,6 +118,25 @@ Copy `.env.example` to `.env` and set `JWT_SECRET` (e.g. `openssl rand -base64 6
 - **Network isolation:** the services trust the gateway's `X-User-*` headers, so they must not be reachable directly. With Docker Compose only the gateway is published, and the rest runs on an internal network. When the services run with `java -jar`, their ports are open on the host, so use that only for local development.
 - **Least-privilege databases:** under Compose, each service connects with its own MySQL user, limited to its own database.
 
+## Tests and CI
+
+```bash
+./mvnw verify          # all modules; needs Docker (Testcontainers starts MySQL and Kafka)
+scripts/e2e-smoke.sh   # end-to-end, against a running stack
+```
+
+Coverage reports: `<module>/target/site/jacoco/index.html`.
+
+GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs on every pull request and every push to `main`:
+
+| Job | What it does |
+|---|---|
+| Build and test | `./mvnw verify` with Testcontainers; uploads test and coverage reports |
+| Docker images, end-to-end test, image scan | Builds all images, starts the Compose stack, runs `scripts/e2e-smoke.sh`, and scans every image with Trivy (fails on fixable CRITICAL CVEs; exceptions in [`.trivyignore`](.trivyignore)) |
+| Secret scan | gitleaks over the full git history |
+
+Also: CodeQL ([`.github/workflows/codeql.yml`](.github/workflows/codeql.yml), on pushes and PRs and weekly) and Dependabot ([`.github/dependabot.yml`](.github/dependabot.yml): Maven, Docker, Actions). There is no CD: the project is not deployed anywhere.
+
 ## Build and run without Docker
 
 ```bash
@@ -195,7 +214,7 @@ These are being addressed. See [PLAN.md](PLAN.md):
 - Outside Docker, the services are reachable directly on their ports and trust the identity headers. Run them that way only for local development.
 - No transactional outbox: if Kafka is down right after a commit, that event is lost (e.g. an order stays `PENDING`). Cancelling a confirmed order (releasing stock) is not implemented.
 - The schema is managed by `ddl-auto: update`, which never alters or drops existing columns. After upgrading from an earlier version, drop the dev databases. Flyway is planned for Phase 8.
-- The `contextLoads` tests need MySQL, Kafka and Eureka to be running (Phase 6).
+- Spring Boot 3.5 / Framework 6.2: three Framework CVEs are fixed only in Framework 7. They are accepted in `.trivyignore`, because the affected features are unused, until the Boot 4 migration (PLAN.md, Phase 5).
 
 ## Tech stack
 
