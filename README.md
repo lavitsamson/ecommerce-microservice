@@ -4,7 +4,7 @@ A microservice-based e-commerce backend built with Java 21, Spring Boot 3.5 and 
 Each business capability runs as its own service with its own MySQL database (database-per-service).
 Clients talk only to the API gateway. Services find each other through Eureka, call each other synchronously with OpenFeign, and publish events to each other asynchronously through Kafka.
 
-> Status: work in progress. See [PLAN.md](PLAN.md) for the improvement roadmap (Phases 0–3 done).
+> Status: work in progress. See [PLAN.md](PLAN.md) for the improvement roadmap (Phases 0–4 done).
 
 ## Architecture
 
@@ -49,7 +49,36 @@ The pre-check is only advisory. The reservation in step 3 is what prevents overs
 
 Kafka events are sent only after the database transaction commits (`@TransactionalEventListener`), so no service hears about rolled-back data. All messages are keyed: product events by SKU, order messages by order number. That keeps the events for one entity in order.
 
-## Prerequisites
+## Quick start (Docker)
+
+Requires Docker with Compose v2 and about 4 GB of free RAM.
+
+```bash
+cp .env.example .env      # then fill in JWT_SECRET, the *_DB_PASSWORD values and ADMIN_EMAIL / ADMIN_PASSWORD
+docker compose up -d --build --wait
+scripts/e2e-smoke.sh      # optional: end-to-end test of the whole system (needs curl + python3)
+```
+
+The API is then at `http://localhost:8080` (change it with `GATEWAY_PORT`). The first build downloads the Maven dependencies, and a cold start takes a few minutes while seven JVMs boot. `--wait` returns once every container reports healthy.
+
+| | |
+|---|---|
+| Images | One multi-stage [`Dockerfile`](Dockerfile) for all services (`--build-arg SERVICE=<module>`). It builds with the JDK and a cached Maven repository, then runs on `eclipse-temurin:21-jre-alpine` as a non-root user, from a layered jar. The heap is 75 % of the container limit |
+| Network | Only `api-gateway` publishes a port. Everything else (services, Eureka, MySQL, Kafka) is on the `backend` network, which is `internal`: unreachable from the host and without internet access |
+| MySQL | One container, with data in the `mysql-data` volume. [An init script](docker/mysql/init/01-databases.sh) creates the five databases, each with its own user that can access only that database |
+| Kafka | Single node in KRaft mode (no ZooKeeper) |
+| Startup order | `depends_on` with health checks (`/actuator/health`): MySQL + Kafka → Eureka → services → gateway |
+| Memory | 512 MB per service (Eureka 384 MB), 1 GB each for Kafka and MySQL. About 3.2 GB in use once running |
+
+```bash
+docker compose logs -f order-service       # follow one service
+docker compose down                        # stop (keeps the data volume)
+docker compose down -v                     # stop and delete all data
+```
+
+The init script only runs when the MySQL volume is first created. If you change the DB passwords later, run `docker compose down -v`.
+
+## Prerequisites (without Docker)
 
 - JDK 21
 - MySQL 8 (the databases are created automatically on first start)
@@ -57,16 +86,9 @@ Kafka events are sent only after the database transaction commits (`@Transaction
 
 There's no need to install Maven: use the bundled `./mvnw` (or `mvnw.cmd` on Windows).
 
-Quick local infrastructure with Docker:
-
-```bash
-docker run -d --name mysql -p 3306:3306 -e MYSQL_ROOT_PASSWORD=secret mysql:8.4
-docker run -d --name kafka -p 9092:9092 apache/kafka:3.9.1
-```
-
 ## Configuration
 
-Copy `.env.example` to `.env` and set `JWT_SECRET` (e.g. `openssl rand -base64 64`). `.env` is git-ignored. Services load it automatically when started from the repo root or a service folder, and real environment variables override it.
+Copy `.env.example` to `.env` and set `JWT_SECRET` (e.g. `openssl rand -base64 64`). `.env` is git-ignored and never copied into images. Docker Compose reads it for variable substitution. Services started with `java -jar` load it themselves when run from the repo root or a service folder, and real environment variables override it.
 
 | Variable | Default | Used by |
 |---|---|---|
@@ -81,6 +103,8 @@ Copy `.env.example` to `.env` and set `JWT_SECRET` (e.g. `openssl rand -base64 6
 | `KAFKA_BOOTSTRAP_SERVERS` | `localhost:9092` | product, inventory, order |
 | `SERVER_PORT` | see table above | all |
 | `SHOW_SQL` / `DDL_AUTO` | `false` / `update` | services with a DB |
+| `MYSQL_ROOT_PASSWORD`, `AUTH_DB_PASSWORD`, `PRODUCT_DB_PASSWORD`, `INVENTORY_DB_PASSWORD`, `CART_DB_PASSWORD`, `ORDER_DB_PASSWORD` | **required** for Compose | docker-compose.yml (MySQL users) |
+| `GATEWAY_PORT` | `8080` | docker-compose.yml |
 
 ## Security model
 
@@ -91,9 +115,10 @@ Copy `.env.example` to `.env` and set `JWT_SECRET` (e.g. `openssl rand -base64 6
 - **Server-side prices:** order-service fetches prices from product-service and ignores any price the client sends.
 - **Login protection:** 5 failed attempts lock an account for 15 minutes (HTTP 429). Passwords must be 8–72 characters and are hashed with BCrypt.
 - **Not exposed:** the gateway exposes only the explicit routes (discovery auto-routes are off) and rejects path-traversal attempts.
-- **Known gap:** the services trust `X-User-*` headers, so they must not be reachable directly. Phase 4 (Docker) closes this by putting the services on an internal network where only the gateway is published.
+- **Network isolation:** the services trust the gateway's `X-User-*` headers, so they must not be reachable directly. With Docker Compose only the gateway is published, and the rest runs on an internal network. When the services run with `java -jar`, their ports are open on the host, so use that only for local development.
+- **Least-privilege databases:** under Compose, each service connects with its own MySQL user, limited to its own database.
 
-## Build and run
+## Build and run without Docker
 
 ```bash
 # build everything (from the repository root)
@@ -167,7 +192,7 @@ curl -H "$A" "$G/api/inventory/SKU-PHONE"                       # stock reduced 
 
 These are being addressed. See [PLAN.md](PLAN.md):
 
-- The services trust the gateway's identity headers but are still reachable directly on their ports. Phase 4 (Docker network isolation) fixes this.
+- Outside Docker, the services are reachable directly on their ports and trust the identity headers. Run them that way only for local development.
 - No transactional outbox: if Kafka is down right after a commit, that event is lost (e.g. an order stays `PENDING`). Cancelling a confirmed order (releasing stock) is not implemented.
 - The schema is managed by `ddl-auto: update`, which never alters or drops existing columns. After upgrading from an earlier version, drop the dev databases. Flyway is planned for Phase 8.
 - The `contextLoads` tests need MySQL, Kafka and Eureka to be running (Phase 6).

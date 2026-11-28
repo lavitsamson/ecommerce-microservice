@@ -1,0 +1,209 @@
+# Whole system with one command:   docker compose up -d --build --wait
+# Secrets come from the git-ignored .env file next to this file (see .env.example).
+#
+# Only the API gateway is published. Everything else, including Eureka, MySQL and Kafka, sits on
+# the "backend" network, which is internal: not reachable from the host and without internet access.
+# The services trust the gateway's X-User-* headers, and this isolation is what makes that safe.
+
+name: ecommerce
+
+x-healthcheck: &healthcheck
+  interval: 10s
+  timeout: 5s
+  retries: 12
+  start_period: 60s
+
+x-java-service: &java-service
+  restart: unless-stopped
+  networks: [backend]
+  mem_limit: 512m            # heap = 75% of this (MaxRAMPercentage in the Dockerfile)
+
+# Shared by all Eureka clients. The short intervals make a fresh stack routable in seconds
+# instead of ~1 minute (defaults are tuned for production clusters, not a laptop).
+x-eureka-env: &eureka-env
+  EUREKA_URL: http://eureka-server:8761/eureka/
+  EUREKA_CLIENT_REGISTRYFETCHINTERVALSECONDS: 5
+  SPRING_CLOUD_LOADBALANCER_CACHE_TTL: 5s
+
+x-db-env: &db-env
+  DB_HOST: mysql
+  DB_PORT: 3306
+
+services:
+
+  # ---------------------------------------------------------------- infrastructure
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    networks: [backend]
+    mem_limit: 1g
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env}
+      AUTH_DB_PASSWORD: ${AUTH_DB_PASSWORD:?set AUTH_DB_PASSWORD in .env}
+      PRODUCT_DB_PASSWORD: ${PRODUCT_DB_PASSWORD:?set PRODUCT_DB_PASSWORD in .env}
+      INVENTORY_DB_PASSWORD: ${INVENTORY_DB_PASSWORD:?set INVENTORY_DB_PASSWORD in .env}
+      CART_DB_PASSWORD: ${CART_DB_PASSWORD:?set CART_DB_PASSWORD in .env}
+      ORDER_DB_PASSWORD: ${ORDER_DB_PASSWORD:?set ORDER_DB_PASSWORD in .env}
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./docker/mysql/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      <<: *healthcheck
+      # TCP, not the socket: during first-time init MySQL runs a temporary server without
+      # networking, so this only succeeds once the init scripts have finished.
+      test: ["CMD-SHELL", "mysqladmin ping --protocol=tcp -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+
+  kafka:
+    image: apache/kafka:3.9.1
+    restart: unless-stopped
+    networks: [backend]
+    environment:
+      # Single node in KRaft mode (no ZooKeeper).
+      CLUSTER_ID: 5L6g3nShT-eMCtK--X86sw   # any base64 UUID; fixed so restarts reuse the log dir
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 3
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
+    mem_limit: 1g
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+
+  eureka-server:
+    <<: *java-service
+    build: { context: ., args: { SERVICE: eureka-server } }
+    image: ecommerce/eureka-server
+    mem_limit: 384m
+    environment:
+      EUREKA_HOSTNAME: eureka-server
+      EUREKA_SERVER_RESPONSECACHEUPDATEINTERVALMS: 3000
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "wget", "-qO-", "http://localhost:8761/actuator/health"]
+
+  # ---------------------------------------------------------------- services
+  auth-service:
+    <<: *java-service
+    build: { context: ., args: { SERVICE: auth-service } }
+    image: ecommerce/auth-service
+    environment:
+      <<: [*eureka-env, *db-env]
+      DB_USERNAME: auth_service
+      DB_PASSWORD: ${AUTH_DB_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      JWT_EXPIRATION: ${JWT_EXPIRATION:-PT1H}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+    depends_on:
+      mysql: { condition: service_healthy }
+      eureka-server: { condition: service_healthy }
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "wget", "-qO-", "http://localhost:8081/actuator/health"]
+
+  product-service:
+    <<: *java-service
+    build: { context: ., args: { SERVICE: product-service } }
+    image: ecommerce/product-service
+    environment:
+      <<: [*eureka-env, *db-env]
+      DB_USERNAME: product_service
+      DB_PASSWORD: ${PRODUCT_DB_PASSWORD}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    depends_on:
+      mysql: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+      eureka-server: { condition: service_healthy }
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "wget", "-qO-", "http://localhost:8082/actuator/health"]
+
+  inventory-service:
+    <<: *java-service
+    build: { context: ., args: { SERVICE: inventory-service } }
+    image: ecommerce/inventory-service
+    environment:
+      <<: [*eureka-env, *db-env]
+      DB_USERNAME: inventory_service
+      DB_PASSWORD: ${INVENTORY_DB_PASSWORD}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    depends_on:
+      mysql: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+      eureka-server: { condition: service_healthy }
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "wget", "-qO-", "http://localhost:8083/actuator/health"]
+
+  order-service:
+    <<: *java-service
+    build: { context: ., args: { SERVICE: order-service } }
+    image: ecommerce/order-service
+    environment:
+      <<: [*eureka-env, *db-env]
+      DB_USERNAME: order_service
+      DB_PASSWORD: ${ORDER_DB_PASSWORD}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    depends_on:
+      mysql: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+      eureka-server: { condition: service_healthy }
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "wget", "-qO-", "http://localhost:8084/actuator/health"]
+
+  cart-service:
+    <<: *java-service
+    build: { context: ., args: { SERVICE: cart-service } }
+    image: ecommerce/cart-service
+    environment:
+      <<: [*eureka-env, *db-env]
+      DB_USERNAME: cart_service
+      DB_PASSWORD: ${CART_DB_PASSWORD}
+    depends_on:
+      mysql: { condition: service_healthy }
+      eureka-server: { condition: service_healthy }
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "wget", "-qO-", "http://localhost:8085/actuator/health"]
+
+  # ---------------------------------------------------------------- edge
+  api-gateway:
+    <<: *java-service
+    build: { context: ., args: { SERVICE: api-gateway } }
+    image: ecommerce/api-gateway
+    networks: [backend, edge]
+    ports:
+      - "${GATEWAY_PORT:-8080}:8080"
+    environment:
+      <<: *eureka-env
+      JWT_SECRET: ${JWT_SECRET}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:5173}
+    # Started last, so that once "docker compose up --wait" returns the whole system is up.
+    depends_on:
+      eureka-server: { condition: service_healthy }
+      auth-service: { condition: service_healthy }
+      product-service: { condition: service_healthy }
+      inventory-service: { condition: service_healthy }
+      order-service: { condition: service_healthy }
+      cart-service: { condition: service_healthy }
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/actuator/health"]
+
+networks:
+  backend:
+    internal: true
+  edge: {}
+
+volumes:
+  mysql-data:

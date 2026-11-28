@@ -29,14 +29,15 @@ Phases are ordered so that each one leaves the system in a runnable state. Do no
 - [x] Smoke test: register → login → create product → inventory row appears → add to cart → place order → stock decremented.
 - [x] Also: actuator added to every service, `open-in-view: false`, Kafka `ErrorHandlingDeserializer`, topics declared as `NewTopic` beans, messages keyed by SKU/order number, null stock defaults to 0.
 
-## Phase 2 — Security (2–3 days) ✅ done 2026-11-27 (3 items moved to Phase 4/8)
+## Phase 2 — Security (2–3 days) ✅ done 2026-11-27 (deferred items finished in Phase 4; Flyway in Phase 8)
 
 **Authentication at the edge**
 - [x] Apply `AuthFilter` as a default filter on all routes; whitelist exact paths (`/api/users/register`, `/api/users/login`, `GET /api/products/**`) using `startsWith`/`PathPattern`, not `contains`.
 - [x] Return `401` from the filter (`exchange.getResponse().setStatusCode(...)`; `setComplete()`) instead of throwing.
 - [x] Add `userId` and `role` claims to the JWT. Gateway strips any incoming `X-User-Id`/`X-User-Role` headers and sets them from the validated token.
 - [x] Disable `discovery.locator.enabled` (it exposes every service at `/<service-id>/**`).
-- [ ] → **Phase 4:** Services must not be reachable except via the gateway (Docker internal network in Phase 4). Defence in depth: services reject requests without the gateway header, or validate the JWT themselves.
+- [x] Services are not reachable except through the gateway: under Compose they sit on an `internal` Docker network and only the gateway is published (done in Phase 4).
+- [ ] Optional, defence in depth: services reject requests without a gateway-signed header, or validate the JWT themselves.
 
 **Authorisation / business rules**
 - [x] Cart: drop `@RequestParam userId`; read it from `X-User-Id`.
@@ -48,7 +49,7 @@ Phases are ordered so that each one leaves the system in a runnable state. Do no
 **Secrets & config**
 - [x] Remove JWT secret and DB credentials from committed config; read from env (`JWT_SECRET`, `DB_USERNAME`, `DB_PASSWORD`). Generate a new secret — the committed one is public.
 - [x] Add `.env.example` (committed) and keep `.env` ignored.
-- [ ] → **Phase 4** (MySQL init script): Dedicated DB user per service instead of `root` with empty password.
+- [x] Dedicated DB user per service, limited to its own database (MySQL init script, done in Phase 4).
 - [x] Kafka `trusted.packages` → explicit event packages, not `*`.
 
 **auth-service hardening**
@@ -62,7 +63,7 @@ Phases are ordered so that each one leaves the system in a runnable state. Do no
 
 **Ops**
 - [x] `show-sql: false` by default; `ddl-auto` configurable via `DDL_AUTO` (→ **Phase 8**: `validate` once Flyway migrations exist).
-- [ ] → **Phase 4:** Secure the Eureka dashboard (basic auth) or keep it on the internal network only.
+- [x] Eureka dashboard kept on the internal network only (done in Phase 4).
 - [x] CORS config on the gateway for the frontend origin.
 - [x] Also: `GET /api/users/me`, bootstrap admin via `ADMIN_EMAIL`/`ADMIN_PASSWORD`, emails normalised to lowercase, timing-safe login for unknown emails, path-traversal rejection at the gateway, 400/404/409 in auth and product, `/api/products/prices` batch endpoint.
 
@@ -84,19 +85,21 @@ Phases are ordered so that each one leaves the system in a runnable state. Do no
 - [x] `Location` header after register (done in Phase 2: `/api/users/me`).
 - Note: `ddl-auto: update` doesn't change existing columns. Drop the dev databases after this upgrade.
 
-## Phase 4 — Docker (1–2 days)
+## Phase 4 — Docker (1–2 days) ✅ done 2026-11-28
 
-- [ ] Multi-stage `Dockerfile` per service (build with `eclipse-temurin:21-jdk`, run on `eclipse-temurin:21-jre-alpine`; layered jar; non-root user; `-XX:MaxRAMPercentage=75`). Alternative: `./mvnw spring-boot:build-image` (no Dockerfile needed).
-- [ ] `.dockerignore` (`target/`, `.git`, IDE files).
-- [ ] Root `docker-compose.yml`:
-  - `mysql` (single container, init script creating the 5 databases + per-service users)
+- [x] Multi-stage `Dockerfile`: builds with `eclipse-temurin:21-jdk`, runs on `eclipse-temurin:21-jre-alpine`. Layered jar, non-root user, `-XX:MaxRAMPercentage=75`. It is **one parameterised Dockerfile** (`--build-arg SERVICE=…`) instead of seven copies, with a BuildKit cache mount for `~/.m2`.
+- [x] `.dockerignore` (`target/`, `.git`, IDE files and **`.env`**, so secrets never enter the build context).
+- [x] Root `docker-compose.yml`:
+  - `mysql` (single container; the init script creates the 5 databases and per-service users with grants on their own DB only)
   - `kafka` in KRaft mode (no ZooKeeper)
-  - `eureka-server`, then all services, `api-gateway` the **only** service with a published port
-  - `healthcheck` + `depends_on: condition: service_healthy`
-  - named volume for MySQL data; env from `.env`
+  - `eureka-server`, then all services, then `api-gateway`, the **only** service with a published port. The `backend` network is `internal` (no host access, no egress)
+  - `healthcheck` on `/actuator/health` + `depends_on: condition: service_healthy`, so `docker compose up --wait` returns when everything is up
+  - named volume for MySQL data; secrets from `.env` (`${VAR:?}`: Compose fails fast if one is missing)
 - [x] Add `spring-boot-starter-actuator` to every service (health endpoints for compose/CI).
-- [ ] Profile `docker` (`application-docker.yml`) or env vars for hostnames.
-- [ ] Budget: ~7 JVMs + MySQL + Kafka ≈ 4–6 GB RAM. Cap heap per service (`-Xmx256m`) for laptops/CI.
+- [x] Hostnames via env vars (no `docker` profile needed). Eureka and load-balancer refresh intervals shortened in Compose, so a fresh stack is routable in seconds.
+- [x] Memory: 512 MB per service (Eureka 384 MB), 1 GB each for Kafka and MySQL. Measured about 3.2 GB in use.
+- [x] `scripts/e2e-smoke.sh`: 42 end-to-end checks through the gateway (saga, oversell race, errors, access control). Passes against the Compose stack, and Phase 6/7 will reuse it.
+- Note: a cold `up` takes about 3–5 minutes on a laptop (7 JVMs starting at once). A single service starts in about 18 s.
 
 ## Phase 5 — Performance & resilience (1–2 days)
 
