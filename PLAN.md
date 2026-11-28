@@ -120,7 +120,7 @@ Phases are ordered so that each one leaves the system in a runnable state. Do no
 - [x] E2E smoke test against `docker compose up`: `scripts/e2e-smoke.sh`, 42 checks (done in Phase 4, runs in CI).
 - [~] JaCoCo coverage report per module (`target/site/jacoco`, uploaded by CI). Still to do: the ≥ 70 % service-layer target and a `check` rule once real tests exist.
 
-## Phase 7 — CI (1 day) — CD out of scope (not deploying anywhere) ✅ done 2026-11-28 (branch protection pending first green run)
+## Phase 7 — CI (1 day) — CD out of scope (not deploying anywhere) ✅ done 2026-11-28
 
 - [x] `.github/workflows/ci.yml`, on PRs, pushes to `main` and manual runs (a newer push cancels the run in progress). Three parallel jobs:
   1. **Build and test:** `setup-java@v5` (Temurin 21, Maven cache) → `./mvnw -B verify` (Testcontainers) → upload surefire + JaCoCo reports
@@ -133,7 +133,8 @@ Phases are ordered so that each one leaves the system in a runnable state. Do no
   - gitleaks
 - [x] First Trivy run found CRITICAL/HIGH CVEs in every image (Tomcat, Netty, Jackson, Bouncy Castle, FreeMarker, httpcore5, Guava, lz4, snappy). Fixed with same-minor patch overrides in the root `pom.xml`, and verified by the E2E run. Now 0 CRITICAL / 0 HIGH (with 3 documented exceptions).
 - [x] `mvnw` is now committed as executable (it was `100644`, which breaks `./mvnw` on Linux runners).
-- [ ] Branch protection on `main`: require the `Build and test`, `Docker images, end-to-end test, image scan` and `Secret scan` checks. Set it up after the first green run on GitHub.
+- [x] Branch protection on `main`: the `Build and test`, `Docker images, end-to-end test, image scan` and `Secret scan` checks are required; no force pushes or deletions. Admins are not enforced, so the owner can still push directly.
+- [x] First runs on GitHub found two issues invisible locally, both fixed: parallel image builds raced while unpacking Maven into the shared cache (Maven now comes from a shared image layer), and gitleaks flagged the dummy test JWT secret (allowlisted in `.gitleaksignore`). CodeQL flagged a possible int overflow in the cart quantity check (fixed) and disabled CSRF in auth-service (expected: stateless JWT API without cookies).
 - **Deferred:** CD (image publishing to GHCR, deploy job) — revisit only if a deployment target is chosen.
 
 ## Phase 8 — Nice to have
