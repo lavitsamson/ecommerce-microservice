@@ -7,6 +7,10 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import product_service.dto.PageResponse;
 import product_service.dto.ProductPriceResponse;
 import product_service.dto.ProductRequest;
 import product_service.dto.ProductResponse;
@@ -122,11 +126,13 @@ class ProductServiceTest {
     @Test
     void readers() {
         Product p = product(10L, "SKU-1", "5.50");
-        when(repository.findAll()).thenReturn(List.of(p));
+        PageRequest firstPage = PageRequest.of(0, 20, Sort.by("id"));
+        when(repository.findAll(firstPage)).thenReturn(new PageImpl<>(List.of(p), firstPage, 41));
         when(repository.findById(10L)).thenReturn(Optional.of(p));
         when(repository.existsBySkuCode("SKU-1")).thenReturn(true);
 
-        assertThat(service.getAllProducts()).containsExactly(ProductResponse.from(p));
+        assertThat(service.getProducts(firstPage))
+                .isEqualTo(new PageResponse<>(List.of(ProductResponse.from(p)), 0, 20, 41, 3));
         assertThat(service.getProductById(10L)).isEqualTo(ProductResponse.from(p));
         assertThat(service.isProductExists("SKU-1")).isTrue();
         assertThat(service.isProductExists("NOPE")).isFalse();

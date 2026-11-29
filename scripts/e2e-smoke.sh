@@ -61,6 +61,8 @@ check "no token -> 401" 401 "$(code "$G/api/cart")"
 check "unknown product -> 404" 404 "$(code "$G/api/products/999999999")"
 check "  problem+json body" 404 "$(body | json 'd["status"]')"
 check "update price -> 200" 200 "$(code -X PUT -H "$A" -H "$J" -d '{"name":"Phone","price":450.00}' "$G/api/products/$PHONE_ID")"
+check "product list is paged" "1 True" "$(curl -s "$G/api/products?size=1&sort=price,desc" | json 'len(d["content"]), d["totalElements"] >= 3')"
+check "unknown sort field -> 400" 400 "$(code "$G/api/products?sort=description")"
 
 sleep 3 # product-events -> inventory
 echo "--- inventory"

@@ -167,7 +167,7 @@ Auth column: 🌐 public · 🔑 any logged-in user · 👑 ADMIN
 | POST | `/api/users/register` | 🌐 | Register `{name, email, password}` → 201 |
 | POST | `/api/users/login` | 🌐 | Login `{email, password}` → `{token, tokenType, expiresIn}` |
 | GET | `/api/users/me` | 🔑 | Current user `{id, name, email, role}` |
-| GET | `/api/products` | 🌐 | List products |
+| GET | `/api/products?page=0&size=20&sort=name,asc` | 🌐 | List products, one page at a time → `{content, page, size, totalElements, totalPages}`. `page` starts at 0; `size` 1–100 (default 20); `sort` is `id` (default), `name` or `price`, optionally `,asc`/`,desc` |
 | GET | `/api/products/{id}` | 🌐 | Get one product (404 if missing) |
 | GET | `/api/products/validate?skuCode=` | 🌐 | Does the SKU exist? |
 | GET | `/api/products/prices?skuCode=a&skuCode=b` | 🌐 | Prices by SKU |
