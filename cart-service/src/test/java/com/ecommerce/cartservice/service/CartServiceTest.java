@@ -1,0 +1,166 @@
+package com.ecommerce.cartservice.service;
+
+import com.ecommerce.cartservice.client.ProductServiceClient;
+import com.ecommerce.cartservice.dto.CartResponse;
+import com.ecommerce.cartservice.exception.InvalidCartException;
+import com.ecommerce.cartservice.exception.NotFoundException;
+import com.ecommerce.cartservice.model.Cart;
+import com.ecommerce.cartservice.model.CartItem;
+import com.ecommerce.cartservice.repository.CartRepository;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+@ExtendWith(MockitoExtension.class)
+class CartServiceTest {
+
+    private static final String USER = "42";
+
+    @Mock
+    private CartRepository cartRepository;
+    @Mock
+    private ProductServiceClient productServiceClient;
+    @InjectMocks
+    private CartService cartService;
+
+    private static Cart cartWith(String sku, int quantity) {
+        Cart cart = Cart.builder().id(1L).userId(USER).items(new ArrayList<>()).build();
+        cart.getItems().add(CartItem.builder().skuCode(sku).quantity(quantity).cart(cart).build());
+        return cart;
+    }
+
+    @Test
+    void firstAddCreatesTheCart() {
+        when(productServiceClient.isProductValid("SKU-1")).thenReturn(true);
+        when(cartRepository.findByUserId(USER)).thenReturn(Optional.empty());
+        when(cartRepository.save(any(Cart.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        CartResponse response = cartService.addItemToCart(USER, " SKU-1 ", 2);
+
+        ArgumentCaptor<Cart> saved = ArgumentCaptor.forClass(Cart.class);
+        verify(cartRepository).save(saved.capture());
+        assertThat(saved.getValue().getUserId()).isEqualTo(USER);
+        assertThat(response.userId()).isEqualTo(USER);
+        assertThat(response.items()).containsExactly(new CartResponse.Item("SKU-1", 2));
+    }
+
+    @Test
+    void addingTheSameSkuAgainIncreasesTheQuantity() {
+        Cart cart = cartWith("SKU-1", 3);
+        when(productServiceClient.isProductValid("SKU-1")).thenReturn(true);
+        when(cartRepository.findByUserId(USER)).thenReturn(Optional.of(cart));
+
+        CartResponse response = cartService.addItemToCart(USER, "SKU-1", 4);
+
+        assertThat(response.items()).containsExactly(new CartResponse.Item("SKU-1", 7));
+        assertThat(cart.getItems()).hasSize(1);
+        verify(cartRepository, never()).save(any());
+    }
+
+    @Test
+    void differentSkusGetTheirOwnLines() {
+        Cart cart = cartWith("SKU-1", 1);
+        when(productServiceClient.isProductValid("SKU-2")).thenReturn(true);
+        when(cartRepository.findByUserId(USER)).thenReturn(Optional.of(cart));
+
+        CartResponse response = cartService.addItemToCart(USER, "SKU-2", 5);
+
+        assertThat(response.items()).containsExactly(
+                new CartResponse.Item("SKU-1", 1), new CartResponse.Item("SKU-2", 5));
+    }
+
+    @Test
+    void unknownProductIsNotFoundAndTheCartIsUntouched() {
+        when(productServiceClient.isProductValid("NOPE")).thenReturn(false);
+
+        assertThatThrownBy(() -> cartService.addItemToCart(USER, "NOPE", 1))
+                .isInstanceOf(NotFoundException.class)
+                .hasMessageContaining("NOPE");
+        verify(cartRepository, never()).findByUserId(any());
+    }
+
+    @Test
+    void quantityLimitAppliesToTheTotalForTheSku() {
+        Cart cart = cartWith("SKU-1", 95);
+        when(productServiceClient.isProductValid("SKU-1")).thenReturn(true);
+        when(cartRepository.findByUserId(USER)).thenReturn(Optional.of(cart));
+
+        assertThatThrownBy(() -> cartService.addItemToCart(USER, "SKU-1", 6))
+                .isInstanceOf(InvalidCartException.class);
+        assertThat(cart.getItems().get(0).getQuantity()).isEqualTo(95);
+
+        // Exactly up to the limit is fine.
+        assertThat(cartService.addItemToCart(USER, "SKU-1", 5).items())
+                .containsExactly(new CartResponse.Item("SKU-1", CartService.MAX_QUANTITY_PER_ITEM));
+    }
+
+    @Test
+    void hugeQuantityCannotOverflowPastTheLimit() {
+        Cart cart = cartWith("SKU-1", 50);
+        when(productServiceClient.isProductValid("SKU-1")).thenReturn(true);
+        when(cartRepository.findByUserId(USER)).thenReturn(Optional.of(cart));
+
+        assertThatThrownBy(() -> cartService.addItemToCart(USER, "SKU-1", Integer.MAX_VALUE))
+                .isInstanceOf(InvalidCartException.class);
+        assertThat(cart.getItems().get(0).getQuantity()).isEqualTo(50);
+    }
+
+    @Test
+    void zeroOrNegativeQuantityIsRejected() {
+        when(productServiceClient.isProductValid("SKU-1")).thenReturn(true);
+        when(cartRepository.findByUserId(USER)).thenReturn(Optional.of(cartWith("SKU-1", 5)));
+
+        assertThatThrownBy(() -> cartService.addItemToCart(USER, "SKU-1", 0)).isInstanceOf(InvalidCartException.class);
+        assertThatThrownBy(() -> cartService.addItemToCart(USER, "SKU-1", -3)).isInstanceOf(InvalidCartException.class);
+    }
+
+    @Test
+    void userWithoutACartHasAnEmptyOne() {
+        when(cartRepository.findByUserId(USER)).thenReturn(Optional.empty());
+
+        assertThat(cartService.getCart(USER)).isEqualTo(new CartResponse(USER, List.of()));
+    }
+
+    @Test
+    void getCartReturnsItsItems() {
+        when(cartRepository.findByUserId(USER)).thenReturn(Optional.of(cartWith("SKU-1", 2)));
+
+        assertThat(cartService.getCart(USER).items()).containsExactly(new CartResponse.Item("SKU-1", 2));
+    }
+
+    @Test
+    void removeDeletesOnlyThatSku() {
+        Cart cart = cartWith("SKU-1", 2);
+        cart.getItems().add(CartItem.builder().skuCode("SKU-2").quantity(1).cart(cart).build());
+        when(cartRepository.findByUserId(USER)).thenReturn(Optional.of(cart));
+
+        cartService.removeItemFromCart(USER, " SKU-1 ");
+
+        assertThat(cart.getItems()).extracting(CartItem::getSkuCode).containsExactly("SKU-2");
+    }
+
+    @Test
+    void removeIsIdempotent() {
+        when(cartRepository.findByUserId(USER)).thenReturn(Optional.empty());
+        cartService.removeItemFromCart(USER, "SKU-1"); // no cart: no error
+
+        Cart cart = cartWith("SKU-1", 2);
+        when(cartRepository.findByUserId(USER)).thenReturn(Optional.of(cart));
+        cartService.removeItemFromCart(USER, "SKU-9"); // not in the cart: no error
+        assertThat(cart.getItems()).hasSize(1);
+    }
+}

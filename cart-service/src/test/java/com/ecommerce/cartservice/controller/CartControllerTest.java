@@ -1,0 +1,142 @@
+package com.ecommerce.cartservice.controller;
+
+import com.ecommerce.cartservice.dto.CartResponse;
+import com.ecommerce.cartservice.exception.InvalidCartException;
+import com.ecommerce.cartservice.exception.NotFoundException;
+import com.ecommerce.cartservice.service.CartService;
+import feign.FeignException;
+import feign.Request;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
+import org.springframework.http.MediaType;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@WebMvcTest(CartController.class)
+class CartControllerTest {
+
+    @Autowired
+    private MockMvc mvc;
+    @MockitoBean
+    private CartService cartService;
+
+    @Test
+    void addUsesTheUserFromTheGatewayHeader() throws Exception {
+        when(cartService.addItemToCart("42", "SKU-1", 2))
+                .thenReturn(new CartResponse("42", List.of(new CartResponse.Item("SKU-1", 2))));
+
+        mvc.perform(post("/api/cart/add").header("X-User-Id", "42").param("skuCode", "SKU-1").param("quantity", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.userId").value("42"))
+                .andExpect(jsonPath("$.items[0].skuCode").value("SKU-1"))
+                .andExpect(jsonPath("$.items[0].quantity").value(2));
+    }
+
+    @Test
+    void missingUserHeaderIsABadRequest() throws Exception {
+        mvc.perform(post("/api/cart/add").param("skuCode", "SKU-1").param("quantity", "2"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
+        verifyNoInteractions(cartService);
+    }
+
+    @Test
+    void quantityOutOfRangeIsRejectedBeforeTheService() throws Exception {
+        mvc.perform(post("/api/cart/add").header("X-User-Id", "42").param("skuCode", "SKU-1").param("quantity", "0"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.detail").value("Validation failed"))
+                .andExpect(jsonPath("$.errors.quantity").exists());
+
+        mvc.perform(post("/api/cart/add").header("X-User-Id", "42").param("skuCode", "SKU-1").param("quantity", "101"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors.quantity").exists());
+        verifyNoInteractions(cartService);
+    }
+
+    @Test
+    void blankOrMissingSkuIsRejected() throws Exception {
+        mvc.perform(post("/api/cart/add").header("X-User-Id", "42").param("skuCode", " ").param("quantity", "1"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors.skuCode").exists());
+        mvc.perform(post("/api/cart/add").header("X-User-Id", "42").param("quantity", "1"))
+                .andExpect(status().isBadRequest());
+        verifyNoInteractions(cartService);
+    }
+
+    @Test
+    void nonNumericQuantityIsABadRequest() throws Exception {
+        mvc.perform(post("/api/cart/add").header("X-User-Id", "42").param("skuCode", "SKU-1").param("quantity", "lots"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void unknownProductIsNotFound() throws Exception {
+        when(cartService.addItemToCart(anyString(), anyString(), anyInt()))
+                .thenThrow(new NotFoundException("Product with SKU X not found"));
+
+        mvc.perform(post("/api/cart/add").header("X-User-Id", "42").param("skuCode", "X").param("quantity", "1"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.detail").value("Product with SKU X not found"));
+    }
+
+    @Test
+    void cartRuleViolationIsABadRequest() throws Exception {
+        when(cartService.addItemToCart(anyString(), anyString(), anyInt()))
+                .thenThrow(new InvalidCartException("At most 100 units per product"));
+
+        mvc.perform(post("/api/cart/add").header("X-User-Id", "42").param("skuCode", "SKU-1").param("quantity", "50"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.detail").value("At most 100 units per product"));
+    }
+
+    @Test
+    void productServiceDownIsServiceUnavailable() throws Exception {
+        Request request = Request.create(Request.HttpMethod.GET, "/api/products/validate", Map.of(), null,
+                StandardCharsets.UTF_8, null);
+        when(cartService.addItemToCart(anyString(), anyString(), anyInt()))
+                .thenThrow(new FeignException.ServiceUnavailable("down", request, null, Map.of()));
+
+        mvc.perform(post("/api/cart/add").header("X-User-Id", "42").param("skuCode", "SKU-1").param("quantity", "1"))
+                .andExpect(status().isServiceUnavailable());
+    }
+
+    @Test
+    void unexpectedErrorsDoNotLeakDetails() throws Exception {
+        when(cartService.getCart(any())).thenThrow(new IllegalStateException("secret internals"));
+
+        mvc.perform(get("/api/cart").header("X-User-Id", "42"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.detail").value("Unexpected error"));
+    }
+
+    @Test
+    void getAndRemove() throws Exception {
+        when(cartService.getCart("42")).thenReturn(CartResponse.empty("42"));
+
+        mvc.perform(get("/api/cart").header("X-User-Id", "42"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items").isEmpty());
+
+        mvc.perform(delete("/api/cart/remove").header("X-User-Id", "42").param("skuCode", "SKU-1"))
+                .andExpect(status().isNoContent());
+        verify(cartService).removeItemFromCart("42", "SKU-1");
+    }
+}

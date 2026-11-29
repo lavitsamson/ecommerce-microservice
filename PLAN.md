@@ -111,14 +111,21 @@ Phases are ordered so that each one leaves the system in a runnable state. Do no
 - [x] `@EntityGraph`/fetch join for cart items and order line items to avoid N+1 (done in Phase 2).
 - [ ] Optional: cache product lookups (Caffeine/Redis).
 
-## Phase 6 — Testing (ongoing, 2–3 days)
+## Phase 6 — Testing (2–3 days) ✅ done 2026-11-29
 
-- [ ] Unit tests for every service class (JUnit 5 + Mockito): UserService, CartService, OrderService, InventoryService, consumers.
-- [ ] Controller slice tests (`@WebMvcTest`) incl. validation and error responses.
-- [ ] Gateway `AuthFilter` tests (valid/expired/missing/forged token, public paths).
-- [x] **Testcontainers** (MySQL, Kafka) for the `contextLoads` tests, so no live infrastructure is needed. `@ServiceConnection` + a `TestcontainersConfiguration` per service; Eureka is disabled in tests (done in Phase 7, required for CI). Next: real integration tests on the same setup.
+181 tests (was 7); `./mvnw verify` runs all of them, with Docker for Testcontainers.
+
+- [x] Unit tests for every service class (JUnit 5 + Mockito): `UserService` (real BCrypt), `LoginAttemptService` (controllable clock), `JwtService`, `CartService` (quantity limit, overflow), `ProductService` (events only on success), `InventoryService` (all-or-nothing reservation, duplicate lines summed, lock order, redelivery), `OrderService` (server-side prices, pre-check, idempotent saga transitions), and the Kafka consumers.
+- [x] Controller slice tests (`@WebMvcTest`) for cart, product, inventory and order: validation (body and parameters), the problem+json error mapping (404/409/400/503/500 without internal details) and the gateway identity header.
+- [x] Gateway `JwtAuthenticationFilter` tests: missing, malformed, expired, forged, unsigned and role-less tokens; public paths; spoofed `X-User-*` headers stripped; ADMIN-only writes; path traversal and encoded separators.
+- [x] **Integration tests on Testcontainers** (MySQL, Kafka):
+  - auth-service: register → login → `/me` through the real security chain; duplicate email (any case), validation errors, lockout after failed logins, admin bootstrap, a deleted user's token rejected.
+  - product-service: create/delete events arrive on `product-events` keyed by SKU, with the logical type ids; a rejected create sends nothing.
+  - inventory-service: 10 concurrent orders for 3 units reserve exactly 3 (real `SELECT … FOR UPDATE`); order-placed → stock-reserved / stock-rejected replies; redelivery deducts once; a malformed message does not block the partition; product events create/remove stock rows.
+  - order-service: placing an order emits order-placed after commit; the reply moves it to CONFIRMED or CANCELLED (with reason), and late replies are ignored; orders are only visible to their owner.
 - [x] E2E smoke test against `docker compose up`: `scripts/e2e-smoke.sh`, 42 checks (done in Phase 4, runs in CI).
-- [~] JaCoCo coverage report per module (`target/site/jacoco`, uploaded by CI). Still to do: the ≥ 70 % service-layer target and a `check` rule once real tests exist.
+- [x] JaCoCo report per module plus a `check` rule in the root `pom.xml`: `verify` fails if any `*.service` or `*.security` package drops below 70 % line coverage. Currently 95–100 %.
+- Test Kafka image aligned with Compose (`apache/kafka:3.9.2`).
 
 ## Phase 7 — CI (1 day) — CD out of scope (not deploying anywhere) ✅ done 2026-11-28
 
