@@ -1,6 +1,6 @@
 # E-commerce Microservices
 
-A microservice-based e-commerce backend built with Java 21, Spring Boot 3.5 and Spring Cloud 2025.0.
+A microservice-based e-commerce backend built with Java 21, Spring Boot 4.2 and Spring Cloud 2026.0.
 Each business capability runs as its own service with its own MySQL database (database-per-service).
 Clients talk only to the API gateway. Services find each other through Eureka, call each other synchronously with OpenFeign, and publish events to each other asynchronously through Kafka.
 
@@ -214,8 +214,7 @@ These are being addressed. See [PLAN.md](PLAN.md):
 - Outside Docker, the services are reachable directly on their ports and trust the identity headers. Run them that way only for local development.
 - No transactional outbox: if Kafka is down right after a commit, that event is lost (e.g. an order stays `PENDING`). Cancelling a confirmed order (releasing stock) is not implemented.
 - The schema is managed by `ddl-auto: update`, which never alters or drops existing columns. After upgrading from an earlier version, drop the dev databases. Flyway is planned for Phase 8.
-- Spring Boot 3.5 / Framework 6.2: three Framework CVEs are fixed only in Framework 7. They are accepted in `.trivyignore`, because the affected features are unused, until the Boot 4 migration (PLAN.md, Phase 5).
 
 ## Tech stack
 
-Java 21 · Spring Boot 3.5 · Spring Cloud Gateway (WebFlux) · Netflix Eureka · OpenFeign · Spring Data JPA · MySQL · Apache Kafka · Spring Security · JJWT · Lombok · Maven
+Java 21 · Spring Boot 4.2 · Spring Cloud Gateway (WebFlux) · Netflix Eureka · OpenFeign · Spring Data JPA · MySQL · Apache Kafka · Spring Security · JJWT · Lombok · Maven

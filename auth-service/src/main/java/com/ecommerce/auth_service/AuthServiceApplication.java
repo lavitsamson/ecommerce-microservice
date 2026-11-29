@@ -2,7 +2,7 @@ package com.ecommerce.auth_service;
 
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
-import org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration;
+import org.springframework.boot.security.autoconfigure.UserDetailsServiceAutoConfiguration;
 
 // UserDetailsServiceAutoConfiguration is excluded: authentication is JWT-based, so the
 // generated in-memory user (and its password printed to the log) is not wanted.

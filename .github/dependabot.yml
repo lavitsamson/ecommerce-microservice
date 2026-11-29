@@ -11,15 +11,11 @@ updates:
       maven-minor-and-patch:
         update-types: [minor, patch]
     ignore:
-      # Major upgrades (e.g. Spring Boot 4) are planned migrations, not routine bumps.
+      # Major upgrades (e.g. Spring Boot 5) are planned migrations, not routine bumps.
       - dependency-name: "org.springframework.boot:*"
         update-types: [version-update:semver-major]
       - dependency-name: "org.springframework.cloud:*"
         update-types: [version-update:semver-major]
-      # Spring Cloud release trains are calendar-versioned, so a new train looks like a minor bump.
-      # 2025.1+ requires Spring Boot 4 and belongs to that migration.
-      - dependency-name: "org.springframework.cloud:spring-cloud-dependencies"
-        update-types: [version-update:semver-minor]
 
   # Base images in the Dockerfile and docker-compose.yml. Major versions (Java 21 -> 25, MySQL 8.4 LTS ->
   # next track, Kafka 3 -> 4) are deliberate upgrades, not routine bumps.
