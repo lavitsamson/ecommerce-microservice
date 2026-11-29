@@ -111,7 +111,12 @@ Phases are ordered so that each one leaves the system in a runnable state. Do no
   - Kafka clients are now 4.4 against the 3.9 broker image (supported: clients talk to brokers ≥ 2.1).
 - [x] Batch inventory check (one Feign call per order, not per line item) — done in Phase 1
 - [ ] Same for cart product validation if multiple items.
-- [ ] Feign timeouts + Resilience4j circuit breaker/retry with fallbacks.
+- [x] Feign timeouts + Resilience4j circuit breaker/retry with fallbacks (done 2026-11-29, cart and order).
+  - Timeouts: Feign connect 2 s / read 3 s (was 60 s read); gateway connect 2 s / response 10 s (504). All overridable by env var.
+  - Circuit breaker per Feign client method (Spring Cloud OpenFeign + Resilience4j, settings in `ResilienceConfig`, overridable under `downstream.circuit-breaker.*`): opens at ≥ 50 % failures over the last 10 calls (after at least 5), fails fast for 10 s, then lets 2 trial calls through. 4xx answers do not count. The Resilience4j time limiter is off, so the Feign read timeout is the only timeout and calls stay on the request thread.
+  - Fallbacks fail fast with `ServiceUnavailableException` → 503 problem response. No substitute data: an unchecked SKU, a guessed price or assumed stock would be worse than a clear error.
+  - Retry only when the connection could not be opened (`ConnectFailureRetryer`, 3 attempts, 100/200 ms backoff, through the load balancer again). Read timeouts are not retried.
+  - Tests: stub HTTP servers behind the real clients (timeout cut-off, circuit opens and stops calling, 4xx ignored, per-client circuits through `POST /api/order`). Checked on the Compose stack: with inventory-service stopped, the first order waits for the 2 s connect timeout, the next ones fail in ~30 ms, and orders work again ~5 s after a restart.
 - [ ] Pagination on `GET /api/products` (`Pageable`).
 - [x] `@EntityGraph`/fetch join for cart items and order line items to avoid N+1 (done in Phase 2).
 - [ ] Optional: cache product lookups (Caffeine/Redis).

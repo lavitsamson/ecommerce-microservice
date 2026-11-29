@@ -30,6 +30,8 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
 
+    private static final String UNAVAILABLE = "A required service is unavailable. Please try again later.";
+
     @ExceptionHandler(NotFoundException.class)
     public ProblemDetail handleNotFound(NotFoundException ex) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, ex.getMessage());
@@ -45,12 +47,17 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
     }
 
-    /** product-service or inventory-service failed or could not be reached. */
+    /** product-service or inventory-service failed, timed out, or its circuit is open (already logged by the fallback). */
+    @ExceptionHandler(ServiceUnavailableException.class)
+    public ProblemDetail handleUnavailable(ServiceUnavailableException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, UNAVAILABLE);
+    }
+
+    /** product-service or inventory-service rejected our request (4xx): not the client's fault either. */
     @ExceptionHandler(FeignException.class)
     public ProblemDetail handleDownstream(FeignException ex) {
         log.warn("Downstream call failed: {}", ex.getMessage());
-        return ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE,
-                "A required service is unavailable. Please try again later.");
+        return ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, UNAVAILABLE);
     }
 
     /** A unique constraint lost a race . */

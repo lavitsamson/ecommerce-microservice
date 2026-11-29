@@ -2,6 +2,7 @@ package com.ecommerce.cartservice.controller;
 
 import com.ecommerce.cartservice.dto.CartResponse;
 import com.ecommerce.cartservice.exception.InvalidCartException;
+import com.ecommerce.cartservice.exception.ServiceUnavailableException;
 import com.ecommerce.cartservice.exception.NotFoundException;
 import com.ecommerce.cartservice.service.CartService;
 import feign.FeignException;
@@ -116,6 +117,16 @@ class CartControllerTest {
 
         mvc.perform(post("/api/cart/add").header("X-User-Id", "42").param("skuCode", "SKU-1").param("quantity", "1"))
                 .andExpect(status().isServiceUnavailable());
+    }
+
+    @Test
+    void openCircuitIsServiceUnavailableWithoutInternals() throws Exception {
+        when(cartService.addItemToCart(anyString(), anyString(), anyInt()))
+                .thenThrow(new ServiceUnavailableException("product-service", new RuntimeException("circuit open")));
+
+        mvc.perform(post("/api/cart/add").header("X-User-Id", "42").param("skuCode", "SKU-1").param("quantity", "1"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.detail").value("A required service is unavailable. Please try again later."));
     }
 
     @Test
