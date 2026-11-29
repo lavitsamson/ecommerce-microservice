@@ -130,9 +130,9 @@ class JwtAuthenticationFilterTest {
                     .build());
 
             HttpHeaders headers = forwardedHeaders();
-            assertThat(headers.containsKey(USER_ID_HEADER)).isFalse();
-            assertThat(headers.containsKey(USER_ROLE_HEADER)).isFalse();
-            assertThat(headers.containsKey(USER_EMAIL_HEADER)).isFalse();
+            assertThat(headers.containsHeader(USER_ID_HEADER)).isFalse();
+            assertThat(headers.containsHeader(USER_ROLE_HEADER)).isFalse();
+            assertThat(headers.containsHeader(USER_EMAIL_HEADER)).isFalse();
         }
 
         @Test

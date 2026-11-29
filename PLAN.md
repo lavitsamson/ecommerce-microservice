@@ -10,7 +10,7 @@ Phases are ordered so that each one leaves the system in a runnable state. Do no
 
 - [x] Stop ignoring `.mvn/` in `.gitignore` and commit `.mvn/wrapper/maven-wrapper.properties` for every service (the `mvnw` scripts are committed but can't run on a fresh clone).
 - [x] Add a root aggregator `pom.xml` (`<packaging>pom</packaging>`, `<modules>` for all 7 services) so `./mvnw verify` builds everything in one command — needed for CI.
-- [x] Align versions in a shared parent: one stable Spring Boot (**3.5.16** + Spring Cloud **2025.0.3**; Boot 4 migration deferred), one Spring Cloud train, Java 21 everywhere, jjwt version as a property.
+- [x] Align versions in a shared parent: one stable Spring Boot (**3.5.16** + Spring Cloud **2025.0.3** at the time; now Boot 4.2 + Cloud 2026.0, see Phase 5), one Spring Cloud train, Java 21 everywhere, jjwt version as a property.
 - [x] Pick one config format per service (`application.yml`) and delete the duplicate `application.properties`.
 - [x] Replace `Readme.docx` with `README.md` (architecture, ports, startup order, sample curl requests). Delete `inventory-service/HELP.md`.
 - [ ] Optional (skipped for now): unify package names (`product_service`, `api_gateway`, `eureka_server` → `com.ecommerce.*`).
@@ -103,7 +103,12 @@ Phases are ordered so that each one leaves the system in a runnable state. Do no
 
 ## Phase 5 — Performance & resilience (1–2 days)
 
-- [ ] **Spring Boot 4 / Spring Framework 7 / Spring Cloud 2025.1 migration (priority).** Three Spring Framework CVEs (CVE-2026-47884, -47890, -47892) are fixed only in Framework 7. They are suppressed in `.trivyignore` until **2027-03-31**, because the affected features (XsltView, SSE view fragments, WebFlux functional endpoints) are unused. After that date CI fails again. When migrating, also remove the patch-version overrides in the root `pom.xml`.
+- [x] **Spring Boot 4.2 / Spring Framework 7.1 / Spring Cloud 2026.0 migration** (done 2026-11-29). Fixes the three Framework 6.2 CVEs (CVE-2026-47884, -47890, -47892) that were accepted in `.trivyignore`; that file is now empty. Spring Cloud 2026.0 was chosen over 2025.1 because 2025.1 is built on Boot 4.0, whose open-source support is ending.
+  - Modular Boot 4 starters: `spring-boot-starter-webmvc`, `spring-boot-starter-kafka` (plain `spring-kafka` no longer gets auto-configuration), and the `*-test` starters for the test slices (`webmvc-test`, `webflux-test`, `kafka-test`, `security-test`). Moved packages: `@WebMvcTest`/`@AutoConfigureMockMvc`, `KafkaConnectionDetails`, `UserDetailsServiceAutoConfiguration`.
+  - Jackson 3 (`tools.jackson`): Kafka uses `JacksonJsonSerializer`/`JacksonJsonDeserializer` (the old `Json*` classes are Jackson 2 and deprecated), and the tests inject the Jackson 3 `ObjectMapper`. Jackson 2 stays on the classpath only through libraries (jjwt-jackson, Eureka).
+  - Testcontainers 2 (`testcontainers-*` artifacts, `org.testcontainers.mysql.MySQLContainer`). Framework 7's `HttpHeaders` is no longer a `Map` (`containsHeader`).
+  - Removed the Boot-managed patch overrides (Tomcat, Netty, Jackson, FreeMarker, httpcore5): Boot 4.2 manages newer versions. Kept the pins for Bouncy Castle, Guava, lz4 and snappy, whose transitive versions are still older. Dependabot no longer holds back Spring Cloud trains.
+  - Kafka clients are now 4.4 against the 3.9 broker image (supported: clients talk to brokers ≥ 2.1).
 - [x] Batch inventory check (one Feign call per order, not per line item) — done in Phase 1
 - [ ] Same for cart product validation if multiple items.
 - [ ] Feign timeouts + Resilience4j circuit breaker/retry with fallbacks.
