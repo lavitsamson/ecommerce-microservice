@@ -11,6 +11,11 @@ spring:
     gateway:
       server:
         webflux:
+          # Upper bound for every proxied request (answered with 504). Longer than the slowest
+          # chain behind it: an order makes two downstream calls with a 3 s read timeout each.
+          httpclient:
+            connect-timeout: ${GATEWAY_CONNECT_TIMEOUT_MS:2000}
+            response-timeout: ${GATEWAY_RESPONSE_TIMEOUT:10s}
           # Only the explicit routes below are exposed (no /<service-id>/** auto-routes).
           discovery:
             locator:

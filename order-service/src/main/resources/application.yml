@@ -16,6 +16,21 @@ spring:
       ddl-auto: ${DDL_AUTO:update}
     show-sql: ${SHOW_SQL:false}
     open-in-view: false
+  cloud:
+    openfeign:
+      # One Resilience4j circuit breaker per Feign client method (settings: ResilienceConfig).
+      circuitbreaker:
+        enabled: true
+      client:
+        config:
+          default:
+            connect-timeout: ${FEIGN_CONNECT_TIMEOUT_MS:2000}
+            read-timeout: ${FEIGN_READ_TIMEOUT_MS:3000}
+    circuitbreaker:
+      resilience4j:
+        # The Feign read timeout is the only timeout, and calls stay on the request thread.
+        disable-time-limiter: true
+        disable-thread-pool: true
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
     producer:
