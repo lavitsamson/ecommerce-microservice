@@ -1,5 +1,6 @@
 package com.ecommerce.cartservice.controller;
 
+import com.ecommerce.cartservice.dto.AddItemsRequest;
 import com.ecommerce.cartservice.dto.CartResponse;
 import com.ecommerce.cartservice.exception.InvalidCartException;
 import com.ecommerce.cartservice.exception.ServiceUnavailableException;
@@ -15,6 +16,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
@@ -136,6 +138,50 @@ class CartControllerTest {
         mvc.perform(get("/api/cart").header("X-User-Id", "42"))
                 .andExpect(status().isInternalServerError())
                 .andExpect(jsonPath("$.detail").value("Unexpected error"));
+    }
+
+    @Test
+    void bulkAddPassesTheLinesToTheService() throws Exception {
+        List<AddItemsRequest.Item> lines = List.of(new AddItemsRequest.Item("SKU-1", 2), new AddItemsRequest.Item("SKU-2", 1));
+        when(cartService.addItemsToCart("42", lines)).thenReturn(new CartResponse("42",
+                List.of(new CartResponse.Item("SKU-1", 2), new CartResponse.Item("SKU-2", 1))));
+
+        mvc.perform(post("/api/cart/items").header("X-User-Id", "42").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"items\":[{\"skuCode\":\"SKU-1\",\"quantity\":2},{\"skuCode\":\"SKU-2\",\"quantity\":1}]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(2))
+                .andExpect(jsonPath("$.items[1].skuCode").value("SKU-2"));
+    }
+
+    @Test
+    void bulkAddRejectsInvalidBodiesBeforeTheService() throws Exception {
+        String tooMany = "{\"items\":[" + String.join(",",
+                Collections.nCopies(CartService.MAX_ITEMS_PER_REQUEST + 1, "{\"skuCode\":\"A\",\"quantity\":1}")) + "]}";
+        for (String body : List.of(
+                "{\"items\":[]}",
+                "{}",
+                "{\"items\":[null]}",
+                "{\"items\":[{\"skuCode\":\" \",\"quantity\":1}]}",
+                "{\"items\":[{\"skuCode\":\"A\",\"quantity\":0}]}",
+                "{\"items\":[{\"skuCode\":\"A\",\"quantity\":101}]}",
+                "{\"items\":[{\"skuCode\":\"A\"}]}",
+                tooMany)) {
+            mvc.perform(post("/api/cart/items").header("X-User-Id", "42").contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.detail").value("Validation failed"));
+        }
+        verifyNoInteractions(cartService);
+    }
+
+    @Test
+    void bulkAddWithUnknownProductsIsNotFound() throws Exception {
+        when(cartService.addItemsToCart(anyString(), any()))
+                .thenThrow(new NotFoundException("Products not found: X, Y"));
+
+        mvc.perform(post("/api/cart/items").header("X-User-Id", "42").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"items\":[{\"skuCode\":\"X\",\"quantity\":1},{\"skuCode\":\"Y\",\"quantity\":1}]}"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.detail").value("Products not found: X, Y"));
     }
 
     @Test

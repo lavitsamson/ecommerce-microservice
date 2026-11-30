@@ -81,6 +81,9 @@ check "quantity 0 -> 400" 400 "$(code -X POST -H "$C" "$G/api/cart/add?skuCode=$
 check "over per-SKU limit -> 400" 400 "$(code -X POST -H "$C" "$G/api/cart/add?skuCode=$PHONE&quantity=98")"
 check "remove -> 204" 204 "$(code -X DELETE -H "$C" "$G/api/cart/remove?skuCode=$PHONE")"
 check "remove again (idempotent) -> 204" 204 "$(code -X DELETE -H "$C" "$G/api/cart/remove?skuCode=$PHONE")"
+check "bulk add merges lines" "[('$PHONE', 2), ('$CASE', 1)]" "$(curl -s -H "$C" -H "$J" -d "{\"items\":[{\"skuCode\":\"$PHONE\",\"quantity\":1},{\"skuCode\":\"$CASE\",\"quantity\":1},{\"skuCode\":\"$PHONE\",\"quantity\":1}]}" "$G/api/cart/items" | json '[(i["skuCode"],i["quantity"]) for i in d["items"]]')"
+check "bulk add with unknown SKU -> 404" 404 "$(code -H "$C" -H "$J" -d "{\"items\":[{\"skuCode\":\"$PHONE\",\"quantity\":1},{\"skuCode\":\"NOPE-$RUN\",\"quantity\":1}]}" "$G/api/cart/items")"
+check "  cart unchanged (all or nothing)" "[2, 1]" "$(curl -s -H "$C" "$G/api/cart" | json '[i["quantity"] for i in d["items"]]')"
 
 echo "--- order saga"
 check "place order -> 201" 201 "$(code -H "$C" -H "$J" -d "{\"orderLineItemsDtoList\":[{\"skuCode\":\"$PHONE\",\"quantity\":1},{\"skuCode\":\"$PHONE\",\"quantity\":1}]}" "$G/api/order")"

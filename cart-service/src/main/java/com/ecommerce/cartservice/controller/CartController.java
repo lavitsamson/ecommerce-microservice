@@ -1,7 +1,9 @@
 package com.ecommerce.cartservice.controller;
 
+import com.ecommerce.cartservice.dto.AddItemsRequest;
 import com.ecommerce.cartservice.dto.CartResponse;
 import com.ecommerce.cartservice.service.CartService;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
@@ -28,6 +30,13 @@ public class CartController {
                                 @RequestParam @NotBlank @Size(max = 64) String skuCode,
                                 @RequestParam @Min(1) @Max(CartService.MAX_QUANTITY_PER_ITEM) int quantity) {
         return cartService.addItemToCart(userId, skuCode, quantity);
+    }
+
+    /** Bulk add: {@code {"items":[{"skuCode":"A","quantity":2}, ...]}}, all or nothing. */
+    @PostMapping("/items")
+    public CartResponse addItems(@RequestHeader(USER_ID_HEADER) String userId,
+                                 @Valid @RequestBody AddItemsRequest request) {
+        return cartService.addItemsToCart(userId, request.items());
     }
 
     @GetMapping

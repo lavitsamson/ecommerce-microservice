@@ -24,6 +24,8 @@ public class Cart {
 
     // @Builder.Default: without it Lombok's builder ignores the initializer and items is null.
     @Builder.Default
+    // Lines in the order they were added; without it MySQL returns them in index order.
+    @OrderBy("id")
     @OneToMany(mappedBy = "cart", cascade = CascadeType.ALL, orphanRemoval = true)
     private List<CartItem> items = new ArrayList<>();
 }

@@ -1,7 +1,9 @@
 package com.ecommerce.cartservice.service;
 
 import com.ecommerce.cartservice.client.ProductServiceClient;
+import com.ecommerce.cartservice.dto.AddItemsRequest;
 import com.ecommerce.cartservice.dto.CartResponse;
+import com.ecommerce.cartservice.dto.ProductPriceResponse;
 import com.ecommerce.cartservice.exception.InvalidCartException;
 import com.ecommerce.cartservice.exception.NotFoundException;
 import com.ecommerce.cartservice.model.Cart;
@@ -14,6 +16,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -22,6 +25,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -126,6 +130,77 @@ class CartServiceTest {
 
         assertThatThrownBy(() -> cartService.addItemToCart(USER, "SKU-1", 0)).isInstanceOf(InvalidCartException.class);
         assertThatThrownBy(() -> cartService.addItemToCart(USER, "SKU-1", -3)).isInstanceOf(InvalidCartException.class);
+    }
+
+    private static AddItemsRequest.Item line(String sku, int quantity) {
+        return new AddItemsRequest.Item(sku, quantity);
+    }
+
+    private static ProductPriceResponse product(String sku) {
+        return new ProductPriceResponse(sku, BigDecimal.TEN);
+    }
+
+    @Test
+    void bulkAddChecksAllSkusInOneCallAndMergesDuplicates() {
+        Cart cart = cartWith("SKU-1", 3);
+        when(productServiceClient.getPrices(List.of("SKU-1", "SKU-2")))
+                .thenReturn(List.of(product("SKU-2"), product("SKU-1")));
+        when(cartRepository.findByUserId(USER)).thenReturn(Optional.of(cart));
+
+        CartResponse response = cartService.addItemsToCart(USER,
+                List.of(line(" SKU-1 ", 2), line("SKU-2", 4), line("SKU-1", 1)));
+
+        assertThat(response.items()).containsExactly(
+                new CartResponse.Item("SKU-1", 6), new CartResponse.Item("SKU-2", 4));
+        verify(productServiceClient, times(1)).getPrices(any());
+        verify(productServiceClient, never()).isProductValid(any());
+    }
+
+    @Test
+    void bulkAddCreatesTheCartIfNeeded() {
+        when(productServiceClient.getPrices(List.of("SKU-1"))).thenReturn(List.of(product("SKU-1")));
+        when(cartRepository.findByUserId(USER)).thenReturn(Optional.empty());
+        when(cartRepository.save(any(Cart.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        assertThat(cartService.addItemsToCart(USER, List.of(line("SKU-1", 2))).items())
+                .containsExactly(new CartResponse.Item("SKU-1", 2));
+    }
+
+    @Test
+    void bulkAddWithAnUnknownSkuNamesItAndChangesNothing() {
+        when(productServiceClient.getPrices(List.of("SKU-1", "NOPE", "GONE")))
+                .thenReturn(List.of(product("SKU-1")));
+
+        assertThatThrownBy(() -> cartService.addItemsToCart(USER,
+                List.of(line("SKU-1", 1), line("NOPE", 1), line("GONE", 1))))
+                .isInstanceOf(NotFoundException.class)
+                .hasMessage("Products not found: NOPE, GONE");
+        verify(cartRepository, never()).findByUserId(any());
+    }
+
+    @Test
+    void bulkAddIsAllOrNothingWhenOneLineExceedsTheLimit() {
+        Cart cart = cartWith("SKU-2", 99);
+        when(productServiceClient.getPrices(List.of("SKU-1", "SKU-2")))
+                .thenReturn(List.of(product("SKU-1"), product("SKU-2")));
+        when(cartRepository.findByUserId(USER)).thenReturn(Optional.of(cart));
+
+        assertThatThrownBy(() -> cartService.addItemsToCart(USER, List.of(line("SKU-1", 5), line("SKU-2", 2))))
+                .isInstanceOf(InvalidCartException.class);
+        assertThat(cart.getItems()).extracting(CartItem::getSkuCode).containsExactly("SKU-2");
+        assertThat(cart.getItems().get(0).getQuantity()).isEqualTo(99);
+    }
+
+    @Test
+    void duplicateLinesCountTogetherTowardsTheLimitWithoutOverflow() {
+        when(productServiceClient.getPrices(List.of("SKU-1"))).thenReturn(List.of(product("SKU-1")));
+        when(cartRepository.findByUserId(USER)).thenReturn(Optional.of(cartWith("OTHER", 1)));
+
+        assertThatThrownBy(() -> cartService.addItemsToCart(USER, List.of(line("SKU-1", 60), line("SKU-1", 41))))
+                .isInstanceOf(InvalidCartException.class);
+        assertThatThrownBy(() -> cartService.addItemsToCart(USER,
+                List.of(line("SKU-1", Integer.MAX_VALUE), line("SKU-1", Integer.MAX_VALUE))))
+                .isInstanceOf(InvalidCartException.class);
     }
 
     @Test

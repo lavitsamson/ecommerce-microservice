@@ -178,6 +178,7 @@ Auth column: 🌐 public · 🔑 any logged-in user · 👑 ADMIN
 | GET | `/api/inventory/{skuCode}` | 🔑 | Stock of one SKU (404 if unknown) |
 | PUT | `/api/inventory/{skuCode}` | 👑 | Set stock level `{quantity}` |
 | POST | `/api/cart/add?skuCode=&quantity=` | 🔑 | Add item to *my* cart. Same SKU again increases the quantity (max 100 per SKU; 404 unknown product) |
+| POST | `/api/cart/items` | 🔑 | Add several items at once: `{"items":[{"skuCode":"A","quantity":2}, ...]}` (max 50 lines). All or nothing; same SKU lines are summed; one product-service call checks every SKU (404 lists the unknown ones) |
 | GET | `/api/cart` | 🔑 | *My* cart `{userId, items:[{skuCode, quantity}]}` (empty if none) |
 | DELETE | `/api/cart/remove?skuCode=` | 🔑 | Remove item → 204 (idempotent) |
 | POST | `/api/order` | 🔑 | Place order `{orderLineItemsDtoList:[{skuCode, quantity}]}` → 201 `{orderNumber, status: PENDING, totalAmount, items…}`. 400 unknown SKU, 409 insufficient stock |
