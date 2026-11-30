@@ -11,6 +11,7 @@ import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.web.server.ServerWebExchange;
@@ -82,7 +83,10 @@ class JwtAuthenticationFilterTest {
     private void assertRejected(MockServerWebExchange exchange, HttpStatus status) {
         assertThat(forwarded.get()).as("request must not reach the downstream service").isNull();
         assertThat(exchange.getResponse().getStatusCode()).isEqualTo(status);
-        assertThat(exchange.getResponse().getBodyAsString().block()).contains("\"status\":" + status.value());
+        assertThat(exchange.getResponse().getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON);
+        assertThat(exchange.getResponse().getBodyAsString().block())
+                .contains("\"type\":\"about:blank\"", "\"title\":\"" + status.getReasonPhrase() + "\"",
+                        "\"status\":" + status.value(), "\"detail\":", "\"instance\":\"" + exchange.getRequest().getPath().value() + "\"");
     }
 
     private HttpHeaders forwardedHeaders() {

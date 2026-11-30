@@ -185,7 +185,7 @@ Auth column: 🌐 public · 🔑 any logged-in user · 👑 ADMIN
 | GET | `/api/order` | 🔑 | *My* orders, newest first |
 | GET | `/api/order/{orderNumber}` | 🔑 | One of *my* orders: `status` is `PENDING`, `CONFIRMED` or `CANCELLED` (+ `statusReason`) |
 
-**Errors** use [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details (`application/problem+json`): `{type, title, status, detail, instance}`. Validation failures add `errors: {field: message}`. Status codes: 400 invalid input · 401/403 at the gateway · 404 not found · 409 conflict (duplicate, out of stock) · 503 a downstream service is unavailable (failed, timed out, or its circuit breaker is open) · 504 the gateway's 10 s response timeout · 500 unexpected (no stack traces). Prices are `BigDecimal` (2 decimals) end to end.
+**Errors** use [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details (`application/problem+json`): `{type, title, status, detail, instance}`. Validation failures add `errors: {field: message}`. The gateway answers in the same format for the errors it produces itself (401/403, a path with no route, a service with no running instance or a refused connection → 503, its response timeout → 504), with a fixed `detail` text that never names internal hosts or services. Status codes: 400 invalid input · 401/403 at the gateway · 404 not found · 409 conflict (duplicate, out of stock) · 503 a downstream service is unavailable (failed, timed out, or its circuit breaker is open) · 504 the gateway's 10 s response timeout · 500 unexpected (no stack traces). Prices are `BigDecimal` (2 decimals) end to end.
 
 ### Example flow
 
