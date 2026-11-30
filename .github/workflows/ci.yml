@@ -76,16 +76,18 @@ jobs:
 
       # Fails on CRITICAL vulnerabilities that have a fix available; HIGH ones are reported only.
       # Accepted exceptions (with reasons and expiry dates) are listed in .trivyignore.
-      # The vulnerability databases come from Google's mirror first, then from GitHub's registry if
-      # the mirror fails (it has served incomplete database uploads).
+      # The vulnerability databases come from GitHub's registry first. Google's mirror (Trivy's
+      # default) is the fallback, used if ghcr.io refuses the request (e.g. rate limiting). Not the
+      # other way round: the mirror has served incomplete uploads, and Trivy 0.57 does not fall
+      # back when a download breaks off midway.
       - name: Scan images with Trivy
         run: |
           trivy() {
             docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$HOME/.cache/trivy:/root/.cache/trivy" \
               -v "$PWD/.trivyignore:/.trivyignore:ro" aquasec/trivy:0.57.1 \
               image --quiet --ignore-unfixed --ignorefile /.trivyignore \
-              --db-repository mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2 \
-              --java-db-repository mirror.gcr.io/aquasec/trivy-java-db:1,ghcr.io/aquasecurity/trivy-java-db:1 \
+              --db-repository ghcr.io/aquasecurity/trivy-db:2,mirror.gcr.io/aquasec/trivy-db:2 \
+              --java-db-repository ghcr.io/aquasecurity/trivy-java-db:1,mirror.gcr.io/aquasec/trivy-java-db:1 \
               "$@"
           }
           status=0
