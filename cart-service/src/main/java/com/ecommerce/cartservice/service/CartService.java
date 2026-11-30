@@ -70,6 +70,7 @@ public class CartService {
 
         Map<String, CartItem> lines = cart.getItems().stream()
                 .collect(Collectors.toMap(CartItem::getSkuCode, i -> i));
+        Map<String, Integer> totals = new LinkedHashMap<>();
         requested.forEach((sku, quantity) -> {
             CartItem line = lines.get(sku);
             int current = line != null ? line.getQuantity() : 0;
@@ -77,14 +78,15 @@ public class CartService {
             if (quantity < 1 || quantity > MAX_QUANTITY_PER_ITEM - current) {
                 throw new InvalidCartException("At most " + MAX_QUANTITY_PER_ITEM + " units per product");
             }
+            totals.put(sku, current + quantity);
         });
 
-        requested.forEach((sku, quantity) -> {
+        totals.forEach((sku, total) -> {
             CartItem line = lines.get(sku);
             if (line != null) {
-                line.setQuantity(line.getQuantity() + quantity);
+                line.setQuantity(total);
             } else {
-                cart.getItems().add(CartItem.builder().skuCode(sku).quantity(quantity).cart(cart).build());
+                cart.getItems().add(CartItem.builder().skuCode(sku).quantity(total).cart(cart).build());
             }
         });
         return CartResponse.from(cart);
