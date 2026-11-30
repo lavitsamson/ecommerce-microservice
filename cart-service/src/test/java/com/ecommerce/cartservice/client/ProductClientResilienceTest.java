@@ -1,6 +1,7 @@
 package com.ecommerce.cartservice.client;
 
 import com.ecommerce.cartservice.TestcontainersConfiguration;
+import com.ecommerce.cartservice.dto.ProductPriceResponse;
 import com.ecommerce.cartservice.exception.ServiceUnavailableException;
 import com.sun.net.httpserver.HttpServer;
 import feign.FeignException;
@@ -18,8 +19,10 @@ import org.springframework.test.context.DynamicPropertySource;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.math.BigDecimal;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -41,6 +44,7 @@ class ProductClientResilienceTest {
 
     private static final AtomicInteger hits = new AtomicInteger();
     private static volatile Behaviour behaviour = Behaviour.OK;
+    private static volatile String lastQuery;
     private static final HttpServer server = startStub();
 
     @Autowired
@@ -67,6 +71,16 @@ class ProductClientResilienceTest {
                     }
                 }
                 byte[] body = "true".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(status, body.length);
+                exchange.getResponseBody().write(body);
+                exchange.close();
+            });
+            s.createContext("/api/products/prices", exchange -> {
+                hits.incrementAndGet();
+                lastQuery = exchange.getRequestURI().getQuery();
+                int status = behaviour == Behaviour.SERVER_ERROR ? 500 : 200;
+                byte[] body = "[{\"skuCode\":\"SKU-1\",\"price\":9.99}]".getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().add("Content-Type", "application/json");
                 exchange.sendResponseHeaders(status, body.length);
                 exchange.getResponseBody().write(body);
@@ -102,6 +116,22 @@ class ProductClientResilienceTest {
     void healthyCallPassesThrough() {
         assertThat(client.isProductValid("SKU-1")).isTrue();
         assertThat(hits).hasValue(1);
+    }
+
+    @Test
+    void batchLookupSendsEverySkuInOneCall() {
+        assertThat(client.getPrices(List.of("SKU-1", "SKU-2")))
+                .containsExactly(new ProductPriceResponse("SKU-1", new BigDecimal("9.99")));
+        assertThat(lastQuery).isEqualTo("skuCode=SKU-1&skuCode=SKU-2");
+        assertThat(hits).hasValue(1);
+    }
+
+    @Test
+    void failedBatchLookupFallsBackToServiceUnavailable() {
+        behaviour = Behaviour.SERVER_ERROR;
+        assertThatThrownBy(() -> client.getPrices(List.of("SKU-1")))
+                .isInstanceOf(ServiceUnavailableException.class)
+                .hasCauseInstanceOf(FeignException.InternalServerError.class);
     }
 
     @Test
