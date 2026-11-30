@@ -62,7 +62,7 @@ Phases are ordered so that each one leaves the system in a runnable state. Do no
 - [x] Brute-force protection: 5 failed logins lock the account for 15 min (429). In-memory per instance.
 
 **Ops**
-- [x] `show-sql: false` by default; `ddl-auto` configurable via `DDL_AUTO` (→ **Phase 8**: `validate` once Flyway migrations exist).
+- [x] `show-sql: false` by default; `ddl-auto` configurable via `DDL_AUTO` (→ done in Phase 8: Flyway migrations, `ddl-auto: validate`, `DDL_AUTO` removed).
 - [x] Eureka dashboard kept on the internal network only (done in Phase 4).
 - [x] CORS config on the gateway for the frontend origin.
 - [x] Also: `GET /api/users/me`, bootstrap admin via `ADMIN_EMAIL`/`ADMIN_PASSWORD`, emails normalised to lowercase, timing-safe login for unknown emails, path-traversal rejection at the gateway, 400/404/409 in auth and product, `/api/products/prices` batch endpoint.
@@ -159,7 +159,7 @@ Phases are ordered so that each one leaves the system in a runnable state. Do no
 ## Phase 8 — Nice to have
 
 - [ ] Observability: actuator + Micrometer Tracing + Zipkin; correlation ID in logs; Prometheus/Grafana in compose.
-- [ ] Flyway migrations replacing `ddl-auto`.
+- [x] Flyway migrations replacing `ddl-auto` (done 2026-11-30). Each service with a database has `db/migration/V1__create_schema.sql`, which is exactly the schema Hibernate generated (taken from Hibernate's own DDL output against MySQL, constraint names included, so later migrations can refer to them on old and new databases alike). Hibernate now only validates; `DDL_AUTO` is gone. Databases created by Hibernate before are baselined at version 1 on first start (`baseline-on-migrate`) and only get later migrations: checked on the local Compose volume and in `FlywayBaselineTest` (Hibernate-generated schema with data → baseline → V2 → validation passes, data kept). First real migration: order-service `V2__index_orders_by_user.sql`, an index on `t_orders (user_id, order_date)` for "my orders", which was a full table scan. Verified on a fresh Compose project and on the upgraded volume (smoke test 51/51 on both).
 - [ ] OpenAPI/Swagger (springdoc) per service, aggregated at the gateway.
 - [ ] Spring Cloud Config Server (centralised config).
 - [ ] Payment and notification services (consume `orderPlacedTopic`); checkout endpoint converting cart → order.

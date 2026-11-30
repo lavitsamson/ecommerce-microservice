@@ -11,9 +11,16 @@ spring:
     url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/ecommerce_cart_db?createDatabaseIfNotExist=true
     username: ${DB_USERNAME:root}
     password: ${DB_PASSWORD:}
+  # The schema comes from the Flyway migrations in db/migration; Hibernate only checks that it
+  # matches the entities and refuses to start otherwise.
+  flyway:
+    # A database created by Hibernate before Flyway has the version 1 tables but no history
+    # table: record it as version 1 instead of failing. An empty database runs every migration.
+    baseline-on-migrate: true
+    baseline-version: 1
   jpa:
     hibernate:
-      ddl-auto: ${DDL_AUTO:update}
+      ddl-auto: validate
     show-sql: ${SHOW_SQL:false}
     open-in-view: false
   cloud:

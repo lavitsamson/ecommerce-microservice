@@ -102,7 +102,7 @@ Copy `.env.example` to `.env` and set `JWT_SECRET` (e.g. `openssl rand -base64 6
 | `DB_USERNAME` / `DB_PASSWORD` | `root` / *(empty)* | services with a DB |
 | `KAFKA_BOOTSTRAP_SERVERS` | `localhost:9092` | product, inventory, order |
 | `SERVER_PORT` | see table above | all |
-| `SHOW_SQL` / `DDL_AUTO` | `false` / `update` | services with a DB |
+| `SHOW_SQL` | `false` | services with a DB |
 | `MYSQL_ROOT_PASSWORD`, `AUTH_DB_PASSWORD`, `PRODUCT_DB_PASSWORD`, `INVENTORY_DB_PASSWORD`, `CART_DB_PASSWORD`, `ORDER_DB_PASSWORD` | **required** for Compose | docker-compose.yml (MySQL users) |
 | `GATEWAY_PORT` | `8080` | docker-compose.yml |
 
@@ -216,7 +216,13 @@ These are being addressed. See [PLAN.md](PLAN.md):
 
 - Outside Docker, the services are reachable directly on their ports and trust the identity headers. Run them that way only for local development.
 - No transactional outbox: if Kafka is down right after a commit, that event is lost (e.g. an order stays `PENDING`). Cancelling a confirmed order (releasing stock) is not implemented.
-- The schema is managed by `ddl-auto: update`, which never alters or drops existing columns. After upgrading from an earlier version, drop the dev databases. Flyway is planned for Phase 8.
+
+## Database schema
+
+Each service owns its schema as [Flyway](https://documentation.red-gate.com/fd) migrations in `src/main/resources/db/migration` (`V1__create_schema.sql`, `V2__...`). They run on startup. Hibernate only validates (`ddl-auto: validate`): a service whose entities don't match its tables refuses to start.
+
+- **Changing the schema:** add a new file with the next version (e.g. `V3__add_order_notes.sql`) next to the entity change. Never edit a migration that has been released: Flyway checks their checksums and stops on a change.
+- **Databases from before Flyway** (created by Hibernate's `ddl-auto: update`) have the tables but no history. They are recorded as version 1 on first start and get only the later migrations (`baseline-on-migrate`). No need to drop them.
 
 ## Tech stack
 
