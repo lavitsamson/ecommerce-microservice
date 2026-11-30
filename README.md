@@ -187,6 +187,8 @@ Auth column: 🌐 public · 🔑 any logged-in user · 👑 ADMIN
 
 **Errors** use [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details (`application/problem+json`): `{type, title, status, detail, instance}`. Validation failures add `errors: {field: message}`. The gateway answers in the same format for the errors it produces itself (401/403, a path with no route, a service with no running instance or a refused connection → 503, its response timeout → 504), with a fixed `detail` text that never names internal hosts or services. Status codes: 400 invalid input · 401/403 at the gateway · 404 not found · 409 conflict (duplicate, out of stock) · 503 a downstream service is unavailable (failed, timed out, or its circuit breaker is open) · 504 the gateway's 10 s response timeout · 500 unexpected (no stack traces). Prices are `BigDecimal` (2 decimals) end to end.
 
+**SKUs** contain only letters, digits, `.`, `_` and `-` (anything else is a 400) and are matched without regard to case, as MySQL's collation does: `sku-1` and `SKU-1` are the same product, and a second product differing only in case is a 409. The product's own spelling is canonical: cart lines, orders and stock answers always use it, whatever spelling the request used.
+
 ### Example flow
 
 ```bash

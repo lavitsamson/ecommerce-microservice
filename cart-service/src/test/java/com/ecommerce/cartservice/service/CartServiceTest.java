@@ -41,6 +41,14 @@ class CartServiceTest {
     @InjectMocks
     private CartService cartService;
 
+    private static AddItemsRequest.Item line(String sku, int quantity) {
+        return new AddItemsRequest.Item(sku, quantity);
+    }
+
+    private static ProductPriceResponse product(String sku) {
+        return new ProductPriceResponse(sku, BigDecimal.TEN);
+    }
+
     private static Cart cartWith(String sku, int quantity) {
         Cart cart = Cart.builder().id(1L).userId(USER).items(new ArrayList<>()).build();
         cart.getItems().add(CartItem.builder().skuCode(sku).quantity(quantity).cart(cart).build());
@@ -49,7 +57,7 @@ class CartServiceTest {
 
     @Test
     void firstAddCreatesTheCart() {
-        when(productServiceClient.isProductValid("SKU-1")).thenReturn(true);
+        when(productServiceClient.getPrices(List.of("SKU-1"))).thenReturn(List.of(product("SKU-1")));
         when(cartRepository.findByUserId(USER)).thenReturn(Optional.empty());
         when(cartRepository.save(any(Cart.class))).thenAnswer(inv -> inv.getArgument(0));
 
@@ -65,7 +73,7 @@ class CartServiceTest {
     @Test
     void addingTheSameSkuAgainIncreasesTheQuantity() {
         Cart cart = cartWith("SKU-1", 3);
-        when(productServiceClient.isProductValid("SKU-1")).thenReturn(true);
+        when(productServiceClient.getPrices(List.of("SKU-1"))).thenReturn(List.of(product("SKU-1")));
         when(cartRepository.findByUserId(USER)).thenReturn(Optional.of(cart));
 
         CartResponse response = cartService.addItemToCart(USER, "SKU-1", 4);
@@ -78,7 +86,7 @@ class CartServiceTest {
     @Test
     void differentSkusGetTheirOwnLines() {
         Cart cart = cartWith("SKU-1", 1);
-        when(productServiceClient.isProductValid("SKU-2")).thenReturn(true);
+        when(productServiceClient.getPrices(List.of("SKU-2"))).thenReturn(List.of(product("SKU-2")));
         when(cartRepository.findByUserId(USER)).thenReturn(Optional.of(cart));
 
         CartResponse response = cartService.addItemToCart(USER, "SKU-2", 5);
@@ -89,7 +97,7 @@ class CartServiceTest {
 
     @Test
     void unknownProductIsNotFoundAndTheCartIsUntouched() {
-        when(productServiceClient.isProductValid("NOPE")).thenReturn(false);
+        when(productServiceClient.getPrices(List.of("NOPE"))).thenReturn(List.of());
 
         assertThatThrownBy(() -> cartService.addItemToCart(USER, "NOPE", 1))
                 .isInstanceOf(NotFoundException.class)
@@ -100,7 +108,7 @@ class CartServiceTest {
     @Test
     void quantityLimitAppliesToTheTotalForTheSku() {
         Cart cart = cartWith("SKU-1", 95);
-        when(productServiceClient.isProductValid("SKU-1")).thenReturn(true);
+        when(productServiceClient.getPrices(List.of("SKU-1"))).thenReturn(List.of(product("SKU-1")));
         when(cartRepository.findByUserId(USER)).thenReturn(Optional.of(cart));
 
         assertThatThrownBy(() -> cartService.addItemToCart(USER, "SKU-1", 6))
@@ -115,7 +123,7 @@ class CartServiceTest {
     @Test
     void hugeQuantityCannotOverflowPastTheLimit() {
         Cart cart = cartWith("SKU-1", 50);
-        when(productServiceClient.isProductValid("SKU-1")).thenReturn(true);
+        when(productServiceClient.getPrices(List.of("SKU-1"))).thenReturn(List.of(product("SKU-1")));
         when(cartRepository.findByUserId(USER)).thenReturn(Optional.of(cart));
 
         assertThatThrownBy(() -> cartService.addItemToCart(USER, "SKU-1", Integer.MAX_VALUE))
@@ -125,19 +133,11 @@ class CartServiceTest {
 
     @Test
     void zeroOrNegativeQuantityIsRejected() {
-        when(productServiceClient.isProductValid("SKU-1")).thenReturn(true);
+        when(productServiceClient.getPrices(List.of("SKU-1"))).thenReturn(List.of(product("SKU-1")));
         when(cartRepository.findByUserId(USER)).thenReturn(Optional.of(cartWith("SKU-1", 5)));
 
         assertThatThrownBy(() -> cartService.addItemToCart(USER, "SKU-1", 0)).isInstanceOf(InvalidCartException.class);
         assertThatThrownBy(() -> cartService.addItemToCart(USER, "SKU-1", -3)).isInstanceOf(InvalidCartException.class);
-    }
-
-    private static AddItemsRequest.Item line(String sku, int quantity) {
-        return new AddItemsRequest.Item(sku, quantity);
-    }
-
-    private static ProductPriceResponse product(String sku) {
-        return new ProductPriceResponse(sku, BigDecimal.TEN);
     }
 
     @Test
@@ -153,7 +153,6 @@ class CartServiceTest {
         assertThat(response.items()).containsExactly(
                 new CartResponse.Item("SKU-1", 6), new CartResponse.Item("SKU-2", 4));
         verify(productServiceClient, times(1)).getPrices(any());
-        verify(productServiceClient, never()).isProductValid(any());
     }
 
     @Test
@@ -201,6 +200,45 @@ class CartServiceTest {
         assertThatThrownBy(() -> cartService.addItemsToCart(USER,
                 List.of(line("SKU-1", Integer.MAX_VALUE), line("SKU-1", Integer.MAX_VALUE))))
                 .isInstanceOf(InvalidCartException.class);
+    }
+
+    @Test
+    void skuInAnotherCaseIsStoredInTheProductsSpelling() {
+        when(productServiceClient.getPrices(List.of("sku-1"))).thenReturn(List.of(product("SKU-1")));
+        when(cartRepository.findByUserId(USER)).thenReturn(Optional.of(cartWith("OTHER", 1)));
+
+        assertThat(cartService.addItemToCart(USER, "sku-1", 2).items())
+                .containsExactly(new CartResponse.Item("OTHER", 1), new CartResponse.Item("SKU-1", 2));
+    }
+
+    @Test
+    void caseVariantsInOneRequestBecomeOneLine() {
+        when(productServiceClient.getPrices(List.of("SKU-1", "sku-1"))).thenReturn(List.of(product("SKU-1")));
+        when(cartRepository.findByUserId(USER)).thenReturn(Optional.of(cartWith("OTHER", 1)));
+
+        assertThat(cartService.addItemsToCart(USER, List.of(line("SKU-1", 2), line("sku-1", 3))).items())
+                .containsExactly(new CartResponse.Item("OTHER", 1), new CartResponse.Item("SKU-1", 5));
+    }
+
+    @Test
+    void lineStoredInAnotherSpellingIsMergedAndRenamed() {
+        Cart cart = cartWith("sku-1", 2); // added before SKUs were normalised
+        when(productServiceClient.getPrices(List.of("SKU-1"))).thenReturn(List.of(product("SKU-1")));
+        when(cartRepository.findByUserId(USER)).thenReturn(Optional.of(cart));
+
+        assertThat(cartService.addItemToCart(USER, "SKU-1", 1).items())
+                .containsExactly(new CartResponse.Item("SKU-1", 3));
+        assertThat(cart.getItems()).hasSize(1);
+    }
+
+    @Test
+    void removeMatchesAnySpelling() {
+        Cart cart = cartWith("SKU-1", 2);
+        when(cartRepository.findByUserId(USER)).thenReturn(Optional.of(cart));
+
+        cartService.removeItemFromCart(USER, "sku-1");
+
+        assertThat(cart.getItems()).isEmpty();
     }
 
     @Test

@@ -2,7 +2,6 @@ package com.ecommerce.orderservice.service;
 
 import com.ecommerce.orderservice.client.InventoryServiceClient;
 import com.ecommerce.orderservice.client.ProductServiceClient;
-import com.ecommerce.orderservice.dto.InventoryResponse;
 import com.ecommerce.orderservice.dto.OrderLineItemsDto;
 import com.ecommerce.orderservice.dto.OrderRequest;
 import com.ecommerce.orderservice.dto.OrderResponse;
@@ -26,8 +25,8 @@ import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.UUID;
-import java.util.stream.Collectors;
 
 /**
  * Orders follow a choreographed saga:
@@ -52,25 +51,34 @@ public class OrderService {
 
     @Transactional
     public OrderResponse placeOrder(String userId, OrderRequest orderRequest) {
-        // One line per SKU: duplicate lines in the request are summed.
-        Map<String, Integer> requested = new LinkedHashMap<>();
-        for (OrderLineItemsDto dto : orderRequest.getOrderLineItemsDtoList()) {
-            requested.merge(dto.getSkuCode().trim(), dto.getQuantity(), Integer::sum);
-        }
-        List<String> skuCodes = List.copyOf(requested.keySet());
-
-        // Prices are taken from product-service, never from the client.
-        Map<String, BigDecimal> prices = productServiceClient.getPrices(skuCodes).stream()
+        // Prices are taken from product-service, never from the client. SKUs are matched without
+        // regard to case (as the databases do) and the order uses each product's own spelling.
+        List<String> requestedSkus = orderRequest.getOrderLineItemsDtoList().stream()
+                .map(dto -> dto.getSkuCode().trim())
+                .distinct()
+                .toList();
+        Map<String, ProductPriceResponse> products = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        productServiceClient.getPrices(requestedSkus).stream()
                 .filter(p -> p.price() != null)
-                .collect(Collectors.toMap(ProductPriceResponse::skuCode, ProductPriceResponse::price, (a, b) -> a));
-        List<String> unknown = skuCodes.stream().filter(sku -> !prices.containsKey(sku)).toList();
+                .forEach(p -> products.putIfAbsent(p.skuCode(), p));
+        List<String> unknown = requestedSkus.stream().filter(sku -> !products.containsKey(sku)).toList();
         if (!unknown.isEmpty()) {
             throw new InvalidOrderException("Unknown products: " + String.join(", ", unknown));
         }
 
+        // One line per product: duplicate lines in the request (in any spelling) are summed.
+        Map<String, Integer> requested = new LinkedHashMap<>();
+        Map<String, BigDecimal> prices = new LinkedHashMap<>();
+        for (OrderLineItemsDto dto : orderRequest.getOrderLineItemsDtoList()) {
+            ProductPriceResponse product = products.get(dto.getSkuCode().trim());
+            requested.merge(product.skuCode(), dto.getQuantity(), Integer::sum);
+            prices.put(product.skuCode(), product.price());
+        }
+        List<String> skuCodes = List.copyOf(requested.keySet());
+
         // Fast pre-check, one call for all SKUs, comparing the requested quantity.
-        Map<String, Integer> available = inventoryServiceClient.isInStock(skuCodes).stream()
-                .collect(Collectors.toMap(InventoryResponse::skuCode, InventoryResponse::quantity, (a, b) -> a));
+        Map<String, Integer> available = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        inventoryServiceClient.isInStock(skuCodes).forEach(i -> available.putIfAbsent(i.skuCode(), i.quantity()));
         List<String> insufficient = skuCodes.stream()
                 .filter(sku -> available.getOrDefault(sku, 0) < requested.get(sku))
                 .toList();

@@ -88,6 +88,15 @@ class InventoryServiceTest {
                     new InventoryResponse("A", true, 4),
                     new InventoryResponse("B", false, 0));
         }
+
+        @Test
+        void batchMatchesSkusInAnyCaseAndAnswersWithTheStoredSpelling() {
+            // MySQL's collation finds "SKU-1" for "sku-1"; the answer must not report it as 0.
+            when(repository.findBySkuCodeIn(List.of("sku-1", "SKU-1"))).thenReturn(List.of(row("SKU-1", 4)));
+
+            assertThat(service.getStock(List.of("sku-1", "SKU-1")))
+                    .containsExactly(new InventoryResponse("SKU-1", true, 4));
+        }
     }
 
     @Nested
@@ -192,6 +201,31 @@ class InventoryServiceTest {
             assertThat(a.getQuantity()).isEqualTo(5);
             assertThat(savedReservation().getStatus()).isEqualTo(StockReservation.Status.REJECTED);
             verify(events).publishEvent(new StockRejectedEvent("o-1", "Insufficient stock for A"));
+        }
+
+        @Test
+        void linesInDifferentCaseCountAsOneSkuAndCannotOversell() {
+            noStoredOutcome("o-1");
+            Inventory row = row("SKU-1", 1);
+            when(repository.lockBySkuCodes(anyCollection())).thenReturn(List.of(row));
+
+            // Each line alone fits the single unit; together they must not.
+            service.reserve(order("o-1", line("SKU-1", 1), line("sku-1", 1)));
+
+            assertThat(row.getQuantity()).isEqualTo(1);
+            assertThat(savedReservation().getStatus()).isEqualTo(StockReservation.Status.REJECTED);
+        }
+
+        @Test
+        void lineInAnotherCaseReservesTheStoredRow() {
+            noStoredOutcome("o-1");
+            Inventory row = row("SKU-1", 5);
+            when(repository.lockBySkuCodes(anyCollection())).thenReturn(List.of(row));
+
+            service.reserve(order("o-1", line("sku-1", 2)));
+
+            assertThat(row.getQuantity()).isEqualTo(3);
+            verify(events).publishEvent(new StockReservedEvent("o-1"));
         }
 
         @Test

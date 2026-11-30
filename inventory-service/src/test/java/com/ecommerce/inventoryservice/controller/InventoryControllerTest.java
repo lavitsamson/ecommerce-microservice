@@ -75,6 +75,18 @@ class InventoryControllerTest {
     }
 
     @Test
+    void skusOutsideTheSkuAlphabetAreRejected() throws Exception {
+        // An accented SKU would match a plain one in MySQL's accent-insensitive collation.
+        mvc.perform(get("/api/inventory/SKÜ-1")).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors.skuCode").exists());
+        mvc.perform(get("/api/inventory").param("skuCode", "SKU-1", "SKÜ-1")).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors.skuCode").exists());
+        mvc.perform(put("/api/inventory/SKU 1").contentType(MediaType.APPLICATION_JSON).content("{\"quantity\": 1}"))
+                .andExpect(status().isBadRequest());
+        verifyNoInteractions(service);
+    }
+
+    @Test
     void setStock() throws Exception {
         when(service.setQuantity("SKU-1", 25)).thenReturn(new InventoryResponse("SKU-1", true, 25));
 
