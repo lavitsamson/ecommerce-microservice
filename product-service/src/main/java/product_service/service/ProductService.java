@@ -1,8 +1,10 @@
 package product_service.service;
 
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import product_service.dto.PageResponse;
 import product_service.dto.ProductPriceResponse;
 import product_service.dto.ProductRequest;
 import product_service.dto.ProductResponse;
@@ -26,9 +28,10 @@ public class ProductService {
         this.events = events;
     }
 
+    /** One page of the catalogue. The caller chooses the order; {@code id} breaks ties (see controller). */
     @Transactional(readOnly = true)
-    public List<ProductResponse> getAllProducts() {
-        return repository.findAll().stream().map(ProductResponse::from).toList();
+    public PageResponse<ProductResponse> getProducts(Pageable pageable) {
+        return PageResponse.from(repository.findAll(pageable).map(ProductResponse::from));
     }
 
     @Transactional(readOnly = true)

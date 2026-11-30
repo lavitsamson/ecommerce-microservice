@@ -1,11 +1,16 @@
 package product_service.controller;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import product_service.dto.PageResponse;
 import product_service.dto.ProductPriceResponse;
 import product_service.dto.ProductRequest;
 import product_service.dto.ProductResponse;
@@ -95,10 +100,51 @@ class ProductControllerTest {
     @Test
     void readOneAndAll() throws Exception {
         when(service.getProductById(10L)).thenReturn(phone());
-        when(service.getAllProducts()).thenReturn(List.of(phone()));
+        when(service.getProducts(any())).thenReturn(new PageResponse<>(List.of(phone()), 0, 20, 1, 1));
 
         mvc.perform(get("/api/products/10")).andExpect(status().isOk()).andExpect(jsonPath("$.name").value("Phone"));
-        mvc.perform(get("/api/products")).andExpect(status().isOk()).andExpect(jsonPath("$[0].id").value(10));
+        mvc.perform(get("/api/products")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].id").value(10))
+                .andExpect(jsonPath("$.page").value(0))
+                .andExpect(jsonPath("$.size").value(20))
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.totalPages").value(1));
+    }
+
+    @Test
+    void listDefaultsToTheFirstPageOf20ById() throws Exception {
+        when(service.getProducts(any())).thenReturn(new PageResponse<>(List.of(), 0, 20, 0, 0));
+
+        mvc.perform(get("/api/products")).andExpect(status().isOk());
+
+        verify(service).getProducts(PageRequest.of(0, 20, Sort.by("id")));
+    }
+
+    @Test
+    void sortFieldAndDirectionAreAppliedWithIdAsTieBreaker() throws Exception {
+        when(service.getProducts(any())).thenReturn(new PageResponse<>(List.of(), 2, 5, 0, 0));
+
+        mvc.perform(get("/api/products").param("page", "2").param("size", "5").param("sort", "price,desc"))
+                .andExpect(status().isOk());
+
+        verify(service).getProducts(PageRequest.of(2, 5, Sort.by(Sort.Direction.DESC, "price").and(Sort.by("id"))));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "page, -1",
+            "size, 0",
+            "size, 101",
+            "sort, description",
+            "sort, 'price,sideways'",
+            "sort, 'name;drop table'",
+    })
+    void invalidPagingParametersAreBadRequests(String parameter, String value) throws Exception {
+        mvc.perform(get("/api/products").param(parameter, value))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors." + parameter).exists());
+
+        verifyNoInteractions(service);
     }
 
     @Test
@@ -170,7 +216,7 @@ class ProductControllerTest {
 
     @Test
     void unexpectedErrorsDoNotLeakDetails() throws Exception {
-        when(service.getAllProducts()).thenThrow(new IllegalStateException("secret internals"));
+        when(service.getProducts(any())).thenThrow(new IllegalStateException("secret internals"));
 
         mvc.perform(get("/api/products")).andExpect(status().isInternalServerError())
                 .andExpect(jsonPath("$.detail").value("Unexpected error"))

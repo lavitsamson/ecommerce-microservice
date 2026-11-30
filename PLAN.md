@@ -117,7 +117,7 @@ Phases are ordered so that each one leaves the system in a runnable state. Do no
   - Fallbacks fail fast with `ServiceUnavailableException` → 503 problem response. No substitute data: an unchecked SKU, a guessed price or assumed stock would be worse than a clear error.
   - Retry only when the connection could not be opened (`ConnectFailureRetryer`, 3 attempts, 100/200 ms backoff, through the load balancer again). Read timeouts are not retried.
   - Tests: stub HTTP servers behind the real clients (timeout cut-off, circuit opens and stops calling, 4xx ignored, per-client circuits through `POST /api/order`). Checked on the Compose stack: with inventory-service stopped, the first order waits for the 2 s connect timeout, the next ones fail in ~30 ms, and orders work again ~5 s after a restart.
-- [ ] Pagination on `GET /api/products` (`Pageable`).
+- [x] Pagination on `GET /api/products` (done 2026-11-29): `?page=0&size=20&sort=price,desc` → `{content, page, size, totalElements, totalPages}`. Explicit, validated parameters instead of a raw `Pageable` (which would sort by any entity property and turn an unknown one into a 500): `size` 1–100, `sort` limited to `id`/`name`/`price`, anything else is a 400. `id` is always the last sort key, so pages never overlap or skip equal values. Own response record, because Spring Data's `Page` JSON is not a stable format. Breaking change for the list endpoint (no client depended on the array yet). Smoke test: 44 checks.
 - [x] `@EntityGraph`/fetch join for cart items and order line items to avoid N+1 (done in Phase 2).
 - [ ] Optional: cache product lookups (Caffeine/Redis).
 
