@@ -33,6 +33,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -150,6 +151,33 @@ class OrderServiceTest {
 
             assertThatThrownBy(() -> orderService.placeOrder(USER, request("A", 2, "A", 3)))
                     .isInstanceOf(OutOfStockException.class);
+        }
+
+        @Test
+        void skusInAnyCaseAreOrderedInTheProductsSpellingAsOneLine() {
+            when(productServiceClient.getPrices(List.of("sku-1", "SKU-1"))).thenReturn(
+                    List.of(new ProductPriceResponse("SKU-1", new BigDecimal("2.00"))));
+            when(inventoryServiceClient.isInStock(List.of("SKU-1"))).thenReturn(
+                    List.of(new InventoryResponse("SKU-1", true, 10)));
+            when(orderRepository.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
+
+            OrderResponse response = orderService.placeOrder(USER, request("sku-1", 2, "SKU-1", 1));
+
+            assertThat(response.items()).containsExactly(new OrderResponse.Item("SKU-1", new BigDecimal("2.00"), 3));
+            assertThat(response.totalAmount()).isEqualByComparingTo("6.00");
+            verify(events).publishEvent(argThat((OrderPlacedEvent e) ->
+                    e.items().equals(List.of(new OrderPlacedEvent.Item("SKU-1", 3)))));
+        }
+
+        @Test
+        void stockCheckMatchesTheInventoryAnswerInAnyCase() {
+            when(productServiceClient.getPrices(anyList())).thenReturn(List.of(new ProductPriceResponse("SKU-1", BigDecimal.ONE)));
+            // An inventory row stored in another spelling still counts for the product.
+            when(inventoryServiceClient.isInStock(List.of("SKU-1"))).thenReturn(List.of(new InventoryResponse("sku-1", true, 1)));
+
+            assertThatThrownBy(() -> orderService.placeOrder(USER, request("SKU-1", 2)))
+                    .isInstanceOf(OutOfStockException.class)
+                    .hasMessage("Insufficient stock for: SKU-1");
         }
     }
 

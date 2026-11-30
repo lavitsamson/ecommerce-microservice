@@ -87,6 +87,13 @@ class OrderControllerTest {
 
         place("{\"orderLineItemsDtoList\": [{\"skuCode\": \"A\", \"quantity\": 101}]}")
                 .andExpect(status().isBadRequest());
+
+        // Only the SKU alphabet: an accented SKU would match a plain one in MySQL's collation.
+        for (String sku : List.of("SKÜ-1", "SKU 1")) {
+            place("{\"orderLineItemsDtoList\": [{\"skuCode\": \"" + sku + "\", \"quantity\": 1}]}")
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.errors['orderLineItemsDtoList[0].skuCode']").exists());
+        }
         verifyNoInteractions(orderService);
     }
 

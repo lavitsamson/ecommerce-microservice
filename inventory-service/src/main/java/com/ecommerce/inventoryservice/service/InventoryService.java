@@ -19,8 +19,6 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
-import java.util.function.Function;
-import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -39,16 +37,20 @@ public class InventoryService {
     }
 
     /**
-     * Stock for several SKUs in one query. Every requested SKU appears once in the
-     * result; unknown SKUs are reported with quantity 0.
+     * Stock for several SKUs in one query. Every requested SKU appears once in the result, in the
+     * stored spelling (SKUs match without regard to case, as in MySQL); unknown SKUs are reported
+     * as requested, with quantity 0.
      */
     @Transactional(readOnly = true)
     public List<InventoryResponse> getStock(List<String> skuCodes) {
-        Map<String, Integer> bySku = repository.findBySkuCodeIn(skuCodes).stream()
-                .collect(Collectors.toMap(Inventory::getSkuCode, Inventory::getQuantity, (a, b) -> a));
+        Map<String, Inventory> bySku = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        repository.findBySkuCodeIn(skuCodes).forEach(row -> bySku.putIfAbsent(row.getSkuCode(), row));
         return skuCodes.stream()
+                .map(sku -> {
+                    Inventory row = bySku.get(sku);
+                    return row != null ? InventoryResponse.of(row.getSkuCode(), row.getQuantity()) : InventoryResponse.of(sku, 0);
+                })
                 .distinct()
-                .map(sku -> InventoryResponse.of(sku, bySku.getOrDefault(sku, 0)))
                 .toList();
     }
 
@@ -100,8 +102,10 @@ public class InventoryService {
         }
 
         String rejection = null;
-        // TreeMap: one entry per SKU (duplicate lines summed), iterated in SKU order.
-        Map<String, Integer> requested = new TreeMap<>();
+        // One entry per SKU, whatever its spelling (duplicate lines summed), iterated in SKU order.
+        // Case-insensitive like MySQL: otherwise "A-1" and "a-1" would each pass the stock check
+        // against the same row and both be deducted.
+        Map<String, Integer> requested = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         if (event.items() == null || event.items().isEmpty()) {
             rejection = "Order has no items";
         } else {
@@ -115,8 +119,8 @@ public class InventoryService {
         }
 
         if (rejection == null) {
-            Map<String, Inventory> locked = repository.lockBySkuCodes(requested.keySet()).stream()
-                    .collect(Collectors.toMap(Inventory::getSkuCode, Function.identity()));
+            Map<String, Inventory> locked = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+            repository.lockBySkuCodes(requested.keySet()).forEach(row -> locked.putIfAbsent(row.getSkuCode(), row));
             for (Map.Entry<String, Integer> line : requested.entrySet()) {
                 Inventory row = locked.get(line.getKey());
                 if (row == null) {

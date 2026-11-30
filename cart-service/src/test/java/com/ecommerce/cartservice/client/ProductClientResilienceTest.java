@@ -45,6 +45,7 @@ class ProductClientResilienceTest {
     private static final AtomicInteger hits = new AtomicInteger();
     private static volatile Behaviour behaviour = Behaviour.OK;
     private static volatile String lastQuery;
+    private static final List<String> SKUS = List.of("SKU-1");
     private static final HttpServer server = startStub();
 
     @Autowired
@@ -56,8 +57,9 @@ class ProductClientResilienceTest {
     private static HttpServer startStub() {
         try {
             HttpServer s = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
-            s.createContext("/api/products/validate", exchange -> {
+            s.createContext("/api/products/prices", exchange -> {
                 hits.incrementAndGet();
+                lastQuery = exchange.getRequestURI().getQuery();
                 int status = switch (behaviour) {
                     case OK, SLOW -> 200;
                     case SERVER_ERROR -> 500;
@@ -70,16 +72,6 @@ class ProductClientResilienceTest {
                         Thread.currentThread().interrupt();
                     }
                 }
-                byte[] body = "true".getBytes(StandardCharsets.UTF_8);
-                exchange.getResponseHeaders().add("Content-Type", "application/json");
-                exchange.sendResponseHeaders(status, body.length);
-                exchange.getResponseBody().write(body);
-                exchange.close();
-            });
-            s.createContext("/api/products/prices", exchange -> {
-                hits.incrementAndGet();
-                lastQuery = exchange.getRequestURI().getQuery();
-                int status = behaviour == Behaviour.SERVER_ERROR ? 500 : 200;
                 byte[] body = "[{\"skuCode\":\"SKU-1\",\"price\":9.99}]".getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().add("Content-Type", "application/json");
                 exchange.sendResponseHeaders(status, body.length);
@@ -114,7 +106,7 @@ class ProductClientResilienceTest {
 
     @Test
     void healthyCallPassesThrough() {
-        assertThat(client.isProductValid("SKU-1")).isTrue();
+        assertThat(client.getPrices(SKUS)).hasSize(1);
         assertThat(hits).hasValue(1);
     }
 
@@ -139,7 +131,7 @@ class ProductClientResilienceTest {
         behaviour = Behaviour.SLOW;
         long start = System.nanoTime();
 
-        assertThatThrownBy(() -> client.isProductValid("SKU-1")).isInstanceOf(ServiceUnavailableException.class);
+        assertThatThrownBy(() -> client.getPrices(SKUS)).isInstanceOf(ServiceUnavailableException.class);
 
         long elapsedMillis = (System.nanoTime() - start) / 1_000_000;
         assertThat(elapsedMillis).isLessThan(1_500);
@@ -150,7 +142,7 @@ class ProductClientResilienceTest {
     void repeatedServerErrorsOpenTheCircuitAndLaterCallsFailFast() {
         behaviour = Behaviour.SERVER_ERROR;
         for (int i = 0; i < 5; i++) {
-            assertThatThrownBy(() -> client.isProductValid("SKU-1"))
+            assertThatThrownBy(() -> client.getPrices(SKUS))
                     .isInstanceOf(ServiceUnavailableException.class)
                     .hasCauseInstanceOf(FeignException.InternalServerError.class);
         }
@@ -158,7 +150,7 @@ class ProductClientResilienceTest {
 
         behaviour = Behaviour.OK;
         for (int i = 0; i < 3; i++) {
-            assertThatThrownBy(() -> client.isProductValid("SKU-1"))
+            assertThatThrownBy(() -> client.getPrices(SKUS))
                     .isInstanceOf(ServiceUnavailableException.class)
                     .hasCauseInstanceOf(CallNotPermittedException.class);
         }
@@ -169,11 +161,11 @@ class ProductClientResilienceTest {
     void clientErrorsAreRethrownAndDoNotOpenTheCircuit() {
         behaviour = Behaviour.BAD_REQUEST;
         for (int i = 0; i < 10; i++) {
-            assertThatThrownBy(() -> client.isProductValid("SKU-1")).isInstanceOf(FeignException.BadRequest.class);
+            assertThatThrownBy(() -> client.getPrices(SKUS)).isInstanceOf(FeignException.BadRequest.class);
         }
 
         behaviour = Behaviour.OK;
-        assertThat(client.isProductValid("SKU-1")).isTrue();
+        assertThat(client.getPrices(SKUS)).hasSize(1);
         assertThat(hits).hasValue(11);
     }
 }

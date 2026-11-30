@@ -7,6 +7,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -27,7 +28,8 @@ public class CartController {
 
     @PostMapping("/add")
     public CartResponse addItem(@RequestHeader(USER_ID_HEADER) String userId,
-                                @RequestParam @NotBlank @Size(max = 64) String skuCode,
+                                @RequestParam @NotBlank @Size(max = 64)
+                                @Pattern(regexp = CartService.SKU_PATTERN, message = CartService.SKU_MESSAGE) String skuCode,
                                 @RequestParam @Min(1) @Max(CartService.MAX_QUANTITY_PER_ITEM) int quantity) {
         return cartService.addItemToCart(userId, skuCode, quantity);
     }
@@ -47,7 +49,8 @@ public class CartController {
     @DeleteMapping("/remove")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void removeItem(@RequestHeader(USER_ID_HEADER) String userId,
-                           @RequestParam @NotBlank String skuCode) {
+                           @RequestParam @NotBlank @Size(max = 64)
+                           @Pattern(regexp = CartService.SKU_PATTERN, message = CartService.SKU_MESSAGE) String skuCode) {
         cartService.removeItemFromCart(userId, skuCode);
     }
 }

@@ -85,6 +85,30 @@ class CartControllerTest {
     }
 
     @Test
+    void skuWithCharactersOutsideTheSkuAlphabetIsRejected() throws Exception {
+        for (String sku : List.of("SKÜ-1", "SKU 1", "SKU/1")) {
+            mvc.perform(post("/api/cart/add").header("X-User-Id", "42").param("skuCode", sku).param("quantity", "1"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.errors.skuCode").exists());
+            mvc.perform(delete("/api/cart/remove").header("X-User-Id", "42").param("skuCode", sku))
+                    .andExpect(status().isBadRequest());
+            mvc.perform(post("/api/cart/items").header("X-User-Id", "42").contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"items\":[{\"skuCode\":\"" + sku + "\",\"quantity\":1}]}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.errors['items[0].skuCode']").exists());
+        }
+        verifyNoInteractions(cartService);
+    }
+
+    @Test
+    void surroundingSpacesAreAllowedAndLeftToTheService() throws Exception {
+        when(cartService.addItemToCart("42", " SKU-1 ", 1)).thenReturn(CartResponse.empty("42"));
+
+        mvc.perform(post("/api/cart/add").header("X-User-Id", "42").param("skuCode", " SKU-1 ").param("quantity", "1"))
+                .andExpect(status().isOk());
+    }
+
+    @Test
     void nonNumericQuantityIsABadRequest() throws Exception {
         mvc.perform(post("/api/cart/add").header("X-User-Id", "42").param("skuCode", "SKU-1").param("quantity", "lots"))
                 .andExpect(status().isBadRequest());

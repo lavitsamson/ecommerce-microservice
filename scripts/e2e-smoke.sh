@@ -38,6 +38,7 @@ done
 
 RUN=$RANDOM$RANDOM
 PHONE=PHONE-$RUN; CASE=CASE-$RUN; TEMP=TEMP-$RUN
+PHONE_LC=$(echo "$PHONE" | tr '[:upper:]' '[:lower:]') # SKUs match without regard to case
 A="Authorization: Bearer $(login "$ADMIN_EMAIL" "$ADMIN_PASSWORD")"
 for u in alice bob; do
   curl -s -o /dev/null -H "$J" -d "{\"name\":\"$u\",\"email\":\"$u$RUN@example.com\",\"password\":\"Password123\"}" "$G/api/users/register"
@@ -70,6 +71,7 @@ sleep 3 # product-events -> inventory
 echo "--- inventory"
 check "initial stock from event" 5 "$(curl -s -H "$C" "$G/api/inventory/$PHONE" | json 'd["quantity"]')"
 check "batch stock" "[5, 1]" "$(curl -s -H "$C" "$G/api/inventory?skuCode=$PHONE&skuCode=$CASE" | json '[x["quantity"] for x in d]')"
+check "batch stock, any case" "[('$PHONE', 5)]" "$(curl -s -H "$C" "$G/api/inventory?skuCode=$PHONE_LC" | json '[(x["skuCode"],x["quantity"]) for x in d]')"
 check "unknown SKU -> 404" 404 "$(code -H "$C" "$G/api/inventory/NOPE-$RUN")"
 check "customer cannot set stock -> 403" 403 "$(code -X PUT -H "$C" -H "$J" -d '{"quantity":99}' "$G/api/inventory/$CASE")"
 check "negative stock -> 400" 400 "$(code -X PUT -H "$A" -H "$J" -d '{"quantity":-1}' "$G/api/inventory/$CASE")"
@@ -86,12 +88,13 @@ check "remove again (idempotent) -> 204" 204 "$(code -X DELETE -H "$C" "$G/api/c
 check "bulk add merges lines" "[('$PHONE', 2), ('$CASE', 1)]" "$(curl -s -H "$C" -H "$J" -d "{\"items\":[{\"skuCode\":\"$PHONE\",\"quantity\":1},{\"skuCode\":\"$CASE\",\"quantity\":1},{\"skuCode\":\"$PHONE\",\"quantity\":1}]}" "$G/api/cart/items" | json '[(i["skuCode"],i["quantity"]) for i in d["items"]]')"
 check "bulk add with unknown SKU -> 404" 404 "$(code -H "$C" -H "$J" -d "{\"items\":[{\"skuCode\":\"$PHONE\",\"quantity\":1},{\"skuCode\":\"NOPE-$RUN\",\"quantity\":1}]}" "$G/api/cart/items")"
 check "  cart unchanged (all or nothing)" "[2, 1]" "$(curl -s -H "$C" "$G/api/cart" | json '[i["quantity"] for i in d["items"]]')"
+check "lowercase SKU joins the product's line" "[('$PHONE', 3), ('$CASE', 1)]" "$(curl -s -X POST -H "$C" "$G/api/cart/add?skuCode=$PHONE_LC&quantity=1" | json '[(i["skuCode"],i["quantity"]) for i in d["items"]]')"
 
 echo "--- order saga"
-check "place order -> 201" 201 "$(code -H "$C" -H "$J" -d "{\"orderLineItemsDtoList\":[{\"skuCode\":\"$PHONE\",\"quantity\":1},{\"skuCode\":\"$PHONE\",\"quantity\":1}]}" "$G/api/order")"
+check "place order -> 201" 201 "$(code -H "$C" -H "$J" -d "{\"orderLineItemsDtoList\":[{\"skuCode\":\"$PHONE\",\"quantity\":1},{\"skuCode\":\"$PHONE_LC\",\"quantity\":1}]}" "$G/api/order")"
 ORDER=$(body | json 'd["orderNumber"]')
 check "  starts PENDING" PENDING "$(body | json 'd["status"]')"
-check "  duplicate lines merged" 1 "$(body | json 'len(d["items"])')"
+check "  duplicate lines merged (any case)" "[('$PHONE', 2)]" "$(body | json '[(i["skuCode"],i["quantity"]) for i in d["items"]]')"
 check "  total from server price (BigDecimal)" 1 "$(body | grep -c '"totalAmount":900.00')"
 sleep 3
 check "  becomes CONFIRMED" CONFIRMED "$(curl -s -H "$C" "$G/api/order/$ORDER" | json 'd["status"]')"

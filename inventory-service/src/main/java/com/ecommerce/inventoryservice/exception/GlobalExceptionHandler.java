@@ -13,6 +13,7 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.WebRequest;
+import org.springframework.validation.method.ParameterErrors;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 
@@ -68,6 +69,12 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
                                                                             @NonNull WebRequest request) {
         Map<String, String> errors = new LinkedHashMap<>();
         ex.getParameterValidationResults().forEach(r -> {
+            if (r instanceof ParameterErrors bodyErrors) {
+                // A @Valid request body validated together with constrained parameters: list its
+                // fields, as for a body validated on its own.
+                bodyErrors.getFieldErrors().forEach(e -> errors.putIfAbsent(e.getField(), e.getDefaultMessage()));
+                return;
+            }
             String name = r.getMethodParameter().getParameterName();
             r.getResolvableErrors().forEach(e -> errors.putIfAbsent(name != null ? name : "parameter", e.getDefaultMessage()));
         });

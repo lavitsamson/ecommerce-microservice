@@ -12,12 +12,10 @@ import java.util.List;
 @FeignClient(name = "product-service", fallbackFactory = ProductServiceClient.Fallback.class)
 public interface ProductServiceClient {
 
-    @GetMapping("/api/products/validate")
-    boolean isProductValid(@RequestParam("skuCode") String skuCode);
-
     /**
      * Batch lookup, one call for many SKUs: {@code ?skuCode=a&skuCode=b}. Unknown SKUs are left
-     * out of the answer, so it doubles as a batch existence check.
+     * out of the answer, so it doubles as an existence check. product-service matches SKUs without
+     * regard to case and answers with each product's own spelling.
      */
     @GetMapping("/api/products/prices")
     List<ProductPriceResponse> getPrices(@RequestParam("skuCode") List<String> skuCodes);
@@ -27,16 +25,8 @@ public interface ProductServiceClient {
     class Fallback implements FallbackFactory<ProductServiceClient> {
         @Override
         public ProductServiceClient create(Throwable cause) {
-            return new ProductServiceClient() {
-                @Override
-                public boolean isProductValid(String skuCode) {
-                    throw DownstreamFailure.translate("product-service", cause);
-                }
-
-                @Override
-                public List<ProductPriceResponse> getPrices(List<String> skuCodes) {
-                    throw DownstreamFailure.translate("product-service", cause);
-                }
+            return skuCodes -> {
+                throw DownstreamFailure.translate("product-service", cause);
             };
         }
     }
