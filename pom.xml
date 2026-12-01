@@ -39,6 +39,8 @@
 		<spring-cloud.version>2026.0.0</spring-cloud.version>
 		<jjwt.version>0.13.0</jjwt.version>
 		<jacoco.version>0.8.16</jacoco.version>
+		<!-- 3.2.x is built against Spring Boot 4.2. -->
+		<springdoc.version>3.2.1</springdoc.version>
 	</properties>
 
 	<dependencyManagement>
@@ -64,6 +66,17 @@
 				<groupId>io.jsonwebtoken</groupId>
 				<artifactId>jjwt-jackson</artifactId>
 				<version>${jjwt.version}</version>
+			</dependency>
+			<!-- OpenAPI: each service generates its spec, the gateway shows them all in Swagger UI. -->
+			<dependency>
+				<groupId>org.springdoc</groupId>
+				<artifactId>springdoc-openapi-starter-webmvc-api</artifactId>
+				<version>${springdoc.version}</version>
+			</dependency>
+			<dependency>
+				<groupId>org.springdoc</groupId>
+				<artifactId>springdoc-openapi-starter-webflux-ui</artifactId>
+				<version>${springdoc.version}</version>
 			</dependency>
 
 			<!--

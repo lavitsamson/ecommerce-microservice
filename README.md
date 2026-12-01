@@ -189,6 +189,12 @@ After startup, allow about 30 seconds for the services to register with Eureka b
 
 ## API (through the gateway, `http://localhost:8080`)
 
+**Interactive docs: http://localhost:8080/swagger-ui.html**. That is Swagger UI with every service's OpenAPI description (pick one top right). Log in with `POST /api/users/login`, paste the token under **Authorize**, and "Try it out" sends real requests through the gateway.
+
+- Each service generates its description with springdoc at `/v3/api-docs`. The gateway serves it publicly as `/api-docs/<service>` (e.g. `/api-docs/order-service`), for reading only.
+- Endpoints are grouped and summarised (`@Tag`, `@Operation`), with their error statuses. Public endpoints carry no security requirement; all others need the bearer token.
+- The `X-User-*` headers do not appear: the gateway sets them from the verified token and drops any a client sends.
+
 Auth column: 🌐 public · 🔑 any logged-in user · 👑 ADMIN
 
 | Method | Path | Auth | Description |
@@ -255,4 +261,4 @@ Each service owns its schema as [Flyway](https://documentation.red-gate.com/fd) 
 
 ## Tech stack
 
-Java 21 · Spring Boot 4.2 · Spring Cloud Gateway (WebFlux) · Netflix Eureka · OpenFeign · Spring Data JPA · MySQL · Apache Kafka · Spring Security · JJWT · Micrometer (Brave tracing, Prometheus) · Zipkin · Grafana · Lombok · Maven
+Java 21 · Spring Boot 4.2 · Spring Cloud Gateway (WebFlux) · Netflix Eureka · OpenFeign · Spring Data JPA · MySQL · Apache Kafka · Spring Security · JJWT · Micrometer (Brave tracing, Prometheus) · Zipkin · Grafana · springdoc-openapi · Lombok · Maven

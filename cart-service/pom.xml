@@ -50,6 +50,11 @@
 			<groupId>org.springframework.boot</groupId>
 			<artifactId>spring-boot-starter-actuator</artifactId>
 		</dependency>
+		<!-- OpenAPI spec at /v3/api-docs (shown in the gateway's Swagger UI). -->
+		<dependency>
+			<groupId>org.springdoc</groupId>
+			<artifactId>springdoc-openapi-starter-webmvc-api</artifactId>
+		</dependency>
 		<!-- Observability: traces to Zipkin (trace/span ids also in every log line), metrics for Prometheus. -->
 		<dependency>
 			<groupId>org.springframework.boot</groupId>

@@ -53,6 +53,56 @@ spring:
               uri: lb://ORDER-SERVICE
               predicates:
                 - Path=/api/order/**
+            # OpenAPI descriptions: /api-docs/<service> -> that service's /v3/api-docs (public, GET).
+            - id: auth-service-api-docs
+              uri: lb://AUTH-SERVICE
+              predicates:
+                - Path=/api-docs/auth-service
+              filters:
+                - SetPath=/v3/api-docs
+            - id: product-service-api-docs
+              uri: lb://PRODUCT-SERVICE
+              predicates:
+                - Path=/api-docs/product-service
+              filters:
+                - SetPath=/v3/api-docs
+            - id: inventory-service-api-docs
+              uri: lb://INVENTORY-SERVICE
+              predicates:
+                - Path=/api-docs/inventory-service
+              filters:
+                - SetPath=/v3/api-docs
+            - id: cart-service-api-docs
+              uri: lb://CART-SERVICE
+              predicates:
+                - Path=/api-docs/cart-service
+              filters:
+                - SetPath=/v3/api-docs
+            - id: order-service-api-docs
+              uri: lb://ORDER-SERVICE
+              predicates:
+                - Path=/api-docs/order-service
+              filters:
+                - SetPath=/v3/api-docs
+
+# Swagger UI at /swagger-ui.html, with one entry per service (loaded through the routes above).
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+    urls-primary-name: product-service
+    urls:
+      - name: auth-service
+        url: /api-docs/auth-service
+      - name: product-service
+        url: /api-docs/product-service
+      - name: inventory-service
+        url: /api-docs/inventory-service
+      - name: cart-service
+        url: /api-docs/cart-service
+      - name: order-service
+        url: /api-docs/order-service
+    # Keeps the token entered under "Authorize" when the page is reloaded.
+    persist-authorization: true
 
 # No default: must come from the environment or .env (same value as auth-service).
 jwt:

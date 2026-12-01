@@ -60,7 +60,8 @@ public class JwtAuthenticationFilter implements GlobalFilter, Ordered {
             rule("/api/users/register", HttpMethod.POST),
             rule("/api/users/login", HttpMethod.POST),
             rule("/api/products", HttpMethod.GET),
-            rule("/api/products/**", HttpMethod.GET)
+            rule("/api/products/**", HttpMethod.GET),
+            rule("/api-docs/*", HttpMethod.GET) // OpenAPI descriptions for Swagger UI
     );
 
     /** Require the ADMIN role. */
