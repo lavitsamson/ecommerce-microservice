@@ -13,7 +13,7 @@ Phases are ordered so that each one leaves the system in a runnable state. Do no
 - [x] Align versions in a shared parent: one stable Spring Boot (**3.5.16** + Spring Cloud **2025.0.3** at the time; now Boot 4.2 + Cloud 2026.0, see Phase 5), one Spring Cloud train, Java 21 everywhere, jjwt version as a property.
 - [x] Pick one config format per service (`application.yml`) and delete the duplicate `application.properties`.
 - [x] Replace `Readme.docx` with `README.md` (architecture, ports, startup order, sample curl requests). Delete `inventory-service/HELP.md`.
-- [ ] Optional (skipped for now): unify package names (`product_service`, `api_gateway`, `eureka_server` → `com.ecommerce.*`).
+- [x] Unify package names (done 2026-12-01): `api_gateway`, `eureka_server`, `product_service` and `com.ecommerce.auth_service` became `com.ecommerce.apigateway`, `.eurekaserver`, `.productservice` and `.authservice`, like the other three services. Moved with `git mv`, so history follows the files. Nothing outside the Java code referred to them (the MySQL user names `auth_service`/`product_service` are not packages and stay).
 
 ## Phase 1 — Make it work end-to-end (1–2 days) ✅ done 2026-11-27
 
