@@ -5,6 +5,9 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
+import org.springframework.cache.CacheManager;
+import org.springframework.cache.support.NoOpCacheManager;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
@@ -41,6 +44,9 @@ class ProductServiceTest {
     private ProductRepository repository;
     @Mock
     private Outbox outbox;
+    /** No caching here; the caches are tested in ProductCachingTest. */
+    @Spy
+    private CacheManager caches = new NoOpCacheManager();
     @InjectMocks
     private ProductService service;
 
@@ -129,7 +135,8 @@ class ProductServiceTest {
         PageRequest firstPage = PageRequest.of(0, 20, Sort.by("id"));
         when(repository.findAll(firstPage)).thenReturn(new PageImpl<>(List.of(p), firstPage, 41));
         when(repository.findById(10L)).thenReturn(Optional.of(p));
-        when(repository.existsBySkuCode("SKU-1")).thenReturn(true);
+        when(repository.findBySkuCodeIn(List.of("SKU-1"))).thenReturn(List.of(p));
+        when(repository.findBySkuCodeIn(List.of("NOPE"))).thenReturn(List.of());
 
         assertThat(service.getProducts(firstPage))
                 .isEqualTo(new PageResponse<>(List.of(ProductResponse.from(p)), 0, 20, 41, 3));

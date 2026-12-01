@@ -67,7 +67,9 @@ check "  gateway 401 is a problem" "401 /api/cart" "$(body | json 'd["status"], 
 check "unknown product -> 404" 404 "$(code "$G/api/products/999999999")"
 check "  problem+json body" 404 "$(body | json 'd["status"]')"
 check "no route -> gateway 404 problem" "404 /api/no-such-route" "$(curl -s "$G/api/no-such-route" | json 'd["status"], d["instance"]')"
+check "read product (now cached)" "499.99 [499.99]"   "$(curl -s "$G/api/products/$PHONE_ID" | json 'd["price"]') $(curl -s "$G/api/products/prices?skuCode=$PHONE" | json '[x["price"] for x in d]')"
 check "update price -> 200" 200 "$(code -X PUT -H "$A" -H "$J" -d '{"name":"Phone","price":450.00}' "$G/api/products/$PHONE_ID")"
+check "  new price at once, by id and by SKU (caches emptied)" "450.0 [450.0]"   "$(curl -s "$G/api/products/$PHONE_ID" | json 'd["price"]') $(curl -s "$G/api/products/prices?skuCode=$PHONE_LC" | json '[x["price"] for x in d]')"
 check "product list is paged" "1 True" "$(curl -s "$G/api/products?size=1&sort=price,desc" | json 'len(d["content"]), d["totalElements"] >= 3')"
 check "unknown sort field -> 400" 400 "$(code "$G/api/products?sort=description")"
 
