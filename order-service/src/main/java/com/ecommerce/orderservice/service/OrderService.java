@@ -18,6 +18,7 @@ import com.ecommerce.orderservice.model.OrderLineItems;
 import com.ecommerce.orderservice.model.OrderStatus;
 import com.ecommerce.orderservice.outbox.Outbox;
 import com.ecommerce.orderservice.repository.OrderRepository;
+import io.micrometer.core.instrument.MeterRegistry;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -44,6 +45,8 @@ import java.util.UUID;
  * <p>
  * The customer can cancel an order ({@link #cancelByCustomer}); inventory-service then puts the
  * reserved stock back.
+ * <p>
+ * Metric {@code orders{event=placed|confirmed|rejected|cancelled}} counts the orders through these steps.
  */
 @Service
 @RequiredArgsConstructor
@@ -56,6 +59,7 @@ public class OrderService {
     private final InventoryServiceClient inventoryServiceClient;
     private final ProductServiceClient productServiceClient;
     private final Outbox outbox;
+    private final MeterRegistry meters;
 
     @Transactional
     public OrderResponse placeOrder(String userId, OrderRequest orderRequest) {
@@ -117,6 +121,7 @@ public class OrderService {
         // Stored with the order, sent to Kafka by the outbox relay.
         outbox.add(KafkaTopicConfig.ORDER_EVENTS_TOPIC, order.getOrderNumber(), OrderPlacedEvent.TYPE,
                 new OrderPlacedEvent(order.getOrderNumber(), items(order)));
+        count("placed");
 
         return OrderResponse.from(order);
     }
@@ -144,6 +149,7 @@ public class OrderService {
         order.setStatusReason(CANCELLED_BY_CUSTOMER);
         outbox.add(KafkaTopicConfig.ORDER_EVENTS_TOPIC, orderNumber, OrderCancelledEvent.TYPE,
                 new OrderCancelledEvent(orderNumber, items(order)));
+        count("cancelled");
         return OrderResponse.from(order);
     }
 
@@ -194,6 +200,11 @@ public class OrderService {
         }
         order.setStatus(target);
         order.setStatusReason(reason);
+        count(target == OrderStatus.CONFIRMED ? "confirmed" : "rejected");
         log.info("Order {} -> {}{}", orderNumber, target, reason != null ? " (" + reason + ")" : "");
+    }
+
+    private void count(String event) {
+        meters.counter("orders", "event", event).increment();
     }
 }

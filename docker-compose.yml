@@ -1,9 +1,12 @@
 # Whole system with one command:   docker compose up -d --build --wait
+# With Prometheus and Grafana too:  docker compose --profile monitoring up -d --build --wait
 # Secrets come from the git-ignored .env file next to this file (see .env.example).
 #
-# Only the API gateway is published. Everything else, including Eureka, MySQL and Kafka, sits on
-# the "backend" network, which is internal: not reachable from the host and without internet access.
-# The services trust the gateway's X-User-* headers, and this isolation is what makes that safe.
+# Only the API gateway is published to the network. Everything else, including Eureka, MySQL and
+# Kafka, sits on the "backend" network, which is internal: not reachable from the host and without
+# internet access. The services trust the gateway's X-User-* headers, and this isolation is what
+# makes that safe. The observability UIs (Zipkin, Prometheus, Grafana) are published on 127.0.0.1
+# only, so they are reachable from this machine but not from the network.
 
 name: ecommerce
 
@@ -28,6 +31,10 @@ x-eureka-env: &eureka-env
 x-db-env: &db-env
   DB_HOST: mysql
   DB_PORT: 3306
+
+# Every service sends its spans to Zipkin.
+x-observability-env: &observability-env
+  ZIPKIN_ENDPOINT: http://zipkin:9411/api/v2/spans
 
 services:
 
@@ -78,6 +85,24 @@ services:
       <<: *healthcheck
       test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
 
+  # Traces of every request, across services and Kafka: http://localhost:9411
+  # Spans are kept in memory only (lost on restart), which is enough for a development stack.
+  zipkin:
+    image: openzipkin/zipkin-slim:3.5.1
+    restart: unless-stopped
+    networks: [backend, edge]
+    ports:
+      - "127.0.0.1:${ZIPKIN_PORT:-9411}:9411"
+    mem_limit: 384m
+    environment:
+      JAVA_OPTS: -Xms128m -Xmx256m -XX:+ExitOnOutOfMemoryError
+      MEM_MAX_SPANS: 100000
+    healthcheck:
+      <<: *healthcheck
+      # Replaces the image's own check, which builds its URL from "hostname -i" and so breaks when
+      # the container is on two networks (two addresses).
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9411/health"]
+
   eureka-server:
     <<: *java-service
     build: { context: ., args: { SERVICE: eureka-server } }
@@ -96,7 +121,7 @@ services:
     build: { context: ., args: { SERVICE: auth-service } }
     image: ecommerce/auth-service
     environment:
-      <<: [*eureka-env, *db-env]
+      <<: [*eureka-env, *db-env, *observability-env]
       DB_USERNAME: auth_service
       DB_PASSWORD: ${AUTH_DB_PASSWORD}
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
@@ -115,7 +140,7 @@ services:
     build: { context: ., args: { SERVICE: product-service } }
     image: ecommerce/product-service
     environment:
-      <<: [*eureka-env, *db-env]
+      <<: [*eureka-env, *db-env, *observability-env]
       DB_USERNAME: product_service
       DB_PASSWORD: ${PRODUCT_DB_PASSWORD}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
@@ -132,7 +157,7 @@ services:
     build: { context: ., args: { SERVICE: inventory-service } }
     image: ecommerce/inventory-service
     environment:
-      <<: [*eureka-env, *db-env]
+      <<: [*eureka-env, *db-env, *observability-env]
       DB_USERNAME: inventory_service
       DB_PASSWORD: ${INVENTORY_DB_PASSWORD}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
@@ -149,7 +174,7 @@ services:
     build: { context: ., args: { SERVICE: order-service } }
     image: ecommerce/order-service
     environment:
-      <<: [*eureka-env, *db-env]
+      <<: [*eureka-env, *db-env, *observability-env]
       DB_USERNAME: order_service
       DB_PASSWORD: ${ORDER_DB_PASSWORD}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
@@ -166,7 +191,7 @@ services:
     build: { context: ., args: { SERVICE: cart-service } }
     image: ecommerce/cart-service
     environment:
-      <<: [*eureka-env, *db-env]
+      <<: [*eureka-env, *db-env, *observability-env]
       DB_USERNAME: cart_service
       DB_PASSWORD: ${CART_DB_PASSWORD}
     depends_on:
@@ -185,7 +210,7 @@ services:
     ports:
       - "${GATEWAY_PORT:-8080}:8080"
     environment:
-      <<: *eureka-env
+      <<: [*eureka-env, *observability-env]
       JWT_SECRET: ${JWT_SECRET}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:5173}
     # Started last, so that once "docker compose up --wait" returns the whole system is up.
@@ -198,7 +223,50 @@ services:
       cart-service: { condition: service_healthy }
     healthcheck:
       <<: *healthcheck
-      test: ["CMD", "wget", "-qO-", "http://localhost:8080/actuator/health"]
+      # Actuator listens on the unpublished management port (8090), not on the public 8080.
+      test: ["CMD", "wget", "-qO-", "http://localhost:8090/actuator/health"]
+
+  # ---------------------------------------------------------------- monitoring (profile)
+  # Metrics from every service's /actuator/prometheus: http://localhost:9090
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    profiles: [monitoring]
+    restart: unless-stopped
+    networks: [backend, edge]
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    mem_limit: 256m
+    volumes:
+      - ./docker/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "wget", "-qO-", "http://localhost:9090/-/ready"]
+
+  # Dashboards (anonymous read-only access; admin password from .env): http://localhost:3001
+  # Port 3001, because 3000 is a usual frontend dev server port (see CORS_ALLOWED_ORIGINS).
+  grafana:
+    image: grafana/grafana:12.2.1
+    profiles: [monitoring]
+    restart: unless-stopped
+    networks: [backend, edge]
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3001}:3000"
+    mem_limit: 256m
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/ecommerce.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - ./docker/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./docker/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      prometheus: { condition: service_healthy }
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/api/health"]
 
 networks:
   backend:

@@ -25,6 +25,11 @@ spring:
     open-in-view: false
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    # Spans for every Kafka send and receive; the trace context travels in the message headers.
+    template:
+      observation-enabled: true
+    listener:
+      observation-enabled: true
     consumer:
       group-id: inventory-group
       auto-offset-reset: earliest
@@ -48,6 +53,34 @@ spring:
 # How often the relay looks for unsent outbox messages.
 outbox:
   poll-interval-ms: ${OUTBOX_POLL_INTERVAL_MS:250}
+
+# Observability: traces to Zipkin (trace and span ids are also in every log line) and metrics for
+# Prometheus at /actuator/prometheus. See "Observability" in the README.
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  metrics:
+    tags:
+      application: ${spring.application.name}
+    distribution:
+      # Latency buckets, so Prometheus can compute percentiles across instances.
+      percentiles-histogram:
+        "[http.server.requests]": true
+  tracing:
+    sampling:
+      probability: ${TRACING_SAMPLING_PROBABILITY:1.0}
+    export:
+      enabled: ${TRACING_EXPORT_ENABLED:true}
+      zipkin:
+        endpoint: ${ZIPKIN_ENDPOINT:http://localhost:9411/api/v2/spans}
+  observations:
+    enable:
+      # A trace every 250 ms for the outbox relay's polling, and a dozen spans per request for Spring
+      # Security's filters, would bury the useful ones. The relay traces each message it sends instead.
+      "[tasks.scheduled]": false
+      "[spring.security]": false
 
 eureka:
   client:

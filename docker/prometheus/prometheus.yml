@@ -1,0 +1,18 @@
+# Scrapes every service's /actuator/prometheus on the Compose "backend" network.
+# Each metric carries an "application" label (management.metrics.tags.application in the services).
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: services
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets:
+          - auth-service:8081
+          - product-service:8082
+          - inventory-service:8083
+          - order-service:8084
+          - cart-service:8085
+          # The gateway's actuator is on its management port, not on the public 8080.
+          - api-gateway:8090
