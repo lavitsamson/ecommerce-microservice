@@ -64,6 +64,16 @@ class AuthFlowIntegrationTest {
     }
 
     @Test
+    void apiDescriptionIsPublicAndDoesNotExposeThePrincipal() throws Exception {
+        mvc.perform(get("/v3/api-docs")) // no token
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.paths['/api/users/register'].post.responses['201']").exists())
+                .andExpect(jsonPath("$.paths['/api/users/login'].post.security").isEmpty())
+                // @AuthenticationPrincipal comes from the token, not from the request.
+                .andExpect(jsonPath("$.paths['/api/users/me'].get.parameters").doesNotExist());
+    }
+
+    @Test
     void registerLoginAndMe() throws Exception {
         String email = uniqueEmail();
 

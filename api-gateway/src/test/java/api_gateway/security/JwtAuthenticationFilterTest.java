@@ -120,6 +120,16 @@ class JwtAuthenticationFilterTest {
         }
 
         @Test
+        void apiDescriptionsNeedNoTokenButOnlyForReading() {
+            run(MockServerHttpRequest.get("/api-docs/order-service").build());
+            assertThat(forwarded.get()).isNotNull();
+
+            forwarded.set(null);
+            assertRejected(run(MockServerHttpRequest.post("/api-docs/order-service").build()), HttpStatus.UNAUTHORIZED);
+            assertRejected(run(MockServerHttpRequest.get("/api-docs/order-service/more").build()), HttpStatus.UNAUTHORIZED);
+        }
+
+        @Test
         void corsPreflightIsLetThrough() {
             run(MockServerHttpRequest.options("/api/cart").build());
             assertThat(forwarded.get()).isNotNull();

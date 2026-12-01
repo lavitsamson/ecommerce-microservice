@@ -29,6 +29,11 @@
 			<groupId>org.springframework.boot</groupId>
 			<artifactId>spring-boot-starter-actuator</artifactId>
 		</dependency>
+		<!-- Swagger UI for every service's API, at /swagger-ui.html. -->
+		<dependency>
+			<groupId>org.springdoc</groupId>
+			<artifactId>springdoc-openapi-starter-webflux-ui</artifactId>
+		</dependency>
 		<!-- Observability: traces to Zipkin (trace/span ids also in every log line), metrics for Prometheus. -->
 		<dependency>
 			<groupId>org.springframework.boot</groupId>

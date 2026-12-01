@@ -54,6 +54,12 @@ spring:
 outbox:
   poll-interval-ms: ${OUTBOX_POLL_INTERVAL_MS:250}
 
+# OpenAPI description at /v3/api-docs, shown in the gateway's Swagger UI.
+springdoc:
+  # Errors are described per operation. Generated from the exception handlers, every operation would
+  # list every status, without the right codes (the handlers return a ProblemDetail).
+  override-with-generic-response: false
+
 # Observability: traces to Zipkin (trace and span ids are also in every log line) and metrics for
 # Prometheus at /actuator/prometheus. See "Observability" in the README.
 management:

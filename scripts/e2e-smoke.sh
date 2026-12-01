@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end smoke test through the API gateway: catalogue, inventory, cart, the order saga
 # (including a concurrent oversell attempt), order cancellation, error responses, access control,
-# and tracing (one trace per request in Zipkin, across services and Kafka).
+# tracing (one trace per request in Zipkin, across services and Kafka) and the API docs.
 #
 # Usage:   scripts/e2e-smoke.sh [gateway-url] [zipkin-url]
 #          (defaults http://localhost:8080 and http://localhost:9411)
@@ -142,6 +142,13 @@ check "gateway metrics not public -> 404" 404 "$(code "$G/actuator/prometheus")"
 ZTRACE=$(curl -s "$Z/api/v2/trace/$TRACE")
 check "order trace covers gateway and services" "api-gateway inventory-service order-service product-service"   "$(echo "$ZTRACE" | json "' '.join(sorted({s['localEndpoint']['serviceName'] for s in d}))")"
 check "  and both Kafka hops (via the outbox)" "inventory-service order-service"   "$(echo "$ZTRACE" | json "' '.join(sorted({s['localEndpoint']['serviceName'] for s in d if s.get('kind') == 'CONSUMER'}))")"
+
+echo "--- API docs"
+check "Swagger UI -> 200" 200 "$(code -L "$G/swagger-ui.html")"
+check "  lists every service" "auth-service cart-service inventory-service order-service product-service"   "$(curl -s "$G/v3/api-docs/swagger-config" | json "' '.join(sorted(u['name'] for u in d['urls']))")"
+DOCS=""; for s in auth-service product-service inventory-service cart-service order-service; do DOCS="$DOCS $(code "$G/api-docs/$s")"; done
+check "every service's description, without a token" " 200 200 200 200 200" "$DOCS"
+check "  order API has cancel, no gateway header" "True False"   "$(curl -s "$G/api-docs/order-service" | json "str('/api/order/{orderNumber}/cancel' in d['paths']) + ' ' + str('X-User-Id' in json.dumps(d))")"
 
 echo "--- auth"
 check "duplicate email -> 409" 409 "$(code -H "$J" -d "{\"name\":\"a\",\"email\":\"alice$RUN@example.com\",\"password\":\"Password123\"}" "$G/api/users/register")"
