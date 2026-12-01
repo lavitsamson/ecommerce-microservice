@@ -1,5 +1,7 @@
 package com.ecommerce.cartservice.controller;
 
+import com.ecommerce.cartservice.security.TestTokens;
+import org.springframework.http.HttpHeaders;
 import com.ecommerce.cartservice.dto.AddItemsRequest;
 import com.ecommerce.cartservice.dto.CartResponse;
 import com.ecommerce.cartservice.exception.InvalidCartException;
@@ -46,7 +48,7 @@ class CartControllerTest {
         when(cartService.addItemToCart("42", "SKU-1", 2))
                 .thenReturn(new CartResponse("42", List.of(new CartResponse.Item("SKU-1", 2))));
 
-        mvc.perform(post("/api/cart/add").header("X-User-Id", "42").param("skuCode", "SKU-1").param("quantity", "2"))
+        mvc.perform(post("/api/cart/add").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42")).param("skuCode", "SKU-1").param("quantity", "2"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.userId").value("42"))
                 .andExpect(jsonPath("$.items[0].skuCode").value("SKU-1"))
@@ -54,21 +56,22 @@ class CartControllerTest {
     }
 
     @Test
-    void missingUserHeaderIsABadRequest() throws Exception {
-        mvc.perform(post("/api/cart/add").param("skuCode", "SKU-1").param("quantity", "2"))
-                .andExpect(status().isBadRequest())
+    void withoutATokenTheRequestNeverReachesTheController() throws Exception {
+        // Even with the identity header the gateway would set: the service verifies the token itself.
+        mvc.perform(post("/api/cart/add").header("X-User-Id", "42").param("skuCode", "SKU-1").param("quantity", "2"))
+                .andExpect(status().isUnauthorized())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
         verifyNoInteractions(cartService);
     }
 
     @Test
     void quantityOutOfRangeIsRejectedBeforeTheService() throws Exception {
-        mvc.perform(post("/api/cart/add").header("X-User-Id", "42").param("skuCode", "SKU-1").param("quantity", "0"))
+        mvc.perform(post("/api/cart/add").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42")).param("skuCode", "SKU-1").param("quantity", "0"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.detail").value("Validation failed"))
                 .andExpect(jsonPath("$.errors.quantity").exists());
 
-        mvc.perform(post("/api/cart/add").header("X-User-Id", "42").param("skuCode", "SKU-1").param("quantity", "101"))
+        mvc.perform(post("/api/cart/add").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42")).param("skuCode", "SKU-1").param("quantity", "101"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errors.quantity").exists());
         verifyNoInteractions(cartService);
@@ -76,10 +79,10 @@ class CartControllerTest {
 
     @Test
     void blankOrMissingSkuIsRejected() throws Exception {
-        mvc.perform(post("/api/cart/add").header("X-User-Id", "42").param("skuCode", " ").param("quantity", "1"))
+        mvc.perform(post("/api/cart/add").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42")).param("skuCode", " ").param("quantity", "1"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errors.skuCode").exists());
-        mvc.perform(post("/api/cart/add").header("X-User-Id", "42").param("quantity", "1"))
+        mvc.perform(post("/api/cart/add").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42")).param("quantity", "1"))
                 .andExpect(status().isBadRequest());
         verifyNoInteractions(cartService);
     }
@@ -87,12 +90,12 @@ class CartControllerTest {
     @Test
     void skuWithCharactersOutsideTheSkuAlphabetIsRejected() throws Exception {
         for (String sku : List.of("SKÜ-1", "SKU 1", "SKU/1")) {
-            mvc.perform(post("/api/cart/add").header("X-User-Id", "42").param("skuCode", sku).param("quantity", "1"))
+            mvc.perform(post("/api/cart/add").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42")).param("skuCode", sku).param("quantity", "1"))
                     .andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.errors.skuCode").exists());
-            mvc.perform(delete("/api/cart/remove").header("X-User-Id", "42").param("skuCode", sku))
+            mvc.perform(delete("/api/cart/remove").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42")).param("skuCode", sku))
                     .andExpect(status().isBadRequest());
-            mvc.perform(post("/api/cart/items").header("X-User-Id", "42").contentType(MediaType.APPLICATION_JSON)
+            mvc.perform(post("/api/cart/items").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42")).contentType(MediaType.APPLICATION_JSON)
                             .content("{\"items\":[{\"skuCode\":\"" + sku + "\",\"quantity\":1}]}"))
                     .andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.errors['items[0].skuCode']").exists());
@@ -104,13 +107,13 @@ class CartControllerTest {
     void surroundingSpacesAreAllowedAndLeftToTheService() throws Exception {
         when(cartService.addItemToCart("42", " SKU-1 ", 1)).thenReturn(CartResponse.empty("42"));
 
-        mvc.perform(post("/api/cart/add").header("X-User-Id", "42").param("skuCode", " SKU-1 ").param("quantity", "1"))
+        mvc.perform(post("/api/cart/add").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42")).param("skuCode", " SKU-1 ").param("quantity", "1"))
                 .andExpect(status().isOk());
     }
 
     @Test
     void nonNumericQuantityIsABadRequest() throws Exception {
-        mvc.perform(post("/api/cart/add").header("X-User-Id", "42").param("skuCode", "SKU-1").param("quantity", "lots"))
+        mvc.perform(post("/api/cart/add").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42")).param("skuCode", "SKU-1").param("quantity", "lots"))
                 .andExpect(status().isBadRequest());
     }
 
@@ -119,7 +122,7 @@ class CartControllerTest {
         when(cartService.addItemToCart(anyString(), anyString(), anyInt()))
                 .thenThrow(new NotFoundException("Product with SKU X not found"));
 
-        mvc.perform(post("/api/cart/add").header("X-User-Id", "42").param("skuCode", "X").param("quantity", "1"))
+        mvc.perform(post("/api/cart/add").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42")).param("skuCode", "X").param("quantity", "1"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.detail").value("Product with SKU X not found"));
     }
@@ -129,7 +132,7 @@ class CartControllerTest {
         when(cartService.addItemToCart(anyString(), anyString(), anyInt()))
                 .thenThrow(new InvalidCartException("At most 100 units per product"));
 
-        mvc.perform(post("/api/cart/add").header("X-User-Id", "42").param("skuCode", "SKU-1").param("quantity", "50"))
+        mvc.perform(post("/api/cart/add").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42")).param("skuCode", "SKU-1").param("quantity", "50"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.detail").value("At most 100 units per product"));
     }
@@ -141,7 +144,7 @@ class CartControllerTest {
         when(cartService.addItemToCart(anyString(), anyString(), anyInt()))
                 .thenThrow(new FeignException.ServiceUnavailable("down", request, null, Map.of()));
 
-        mvc.perform(post("/api/cart/add").header("X-User-Id", "42").param("skuCode", "SKU-1").param("quantity", "1"))
+        mvc.perform(post("/api/cart/add").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42")).param("skuCode", "SKU-1").param("quantity", "1"))
                 .andExpect(status().isServiceUnavailable());
     }
 
@@ -150,7 +153,7 @@ class CartControllerTest {
         when(cartService.addItemToCart(anyString(), anyString(), anyInt()))
                 .thenThrow(new ServiceUnavailableException("product-service", new RuntimeException("circuit open")));
 
-        mvc.perform(post("/api/cart/add").header("X-User-Id", "42").param("skuCode", "SKU-1").param("quantity", "1"))
+        mvc.perform(post("/api/cart/add").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42")).param("skuCode", "SKU-1").param("quantity", "1"))
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.detail").value("A required service is unavailable. Please try again later."));
     }
@@ -159,7 +162,7 @@ class CartControllerTest {
     void unexpectedErrorsDoNotLeakDetails() throws Exception {
         when(cartService.getCart(any())).thenThrow(new IllegalStateException("secret internals"));
 
-        mvc.perform(get("/api/cart").header("X-User-Id", "42"))
+        mvc.perform(get("/api/cart").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42")))
                 .andExpect(status().isInternalServerError())
                 .andExpect(jsonPath("$.detail").value("Unexpected error"));
     }
@@ -170,7 +173,7 @@ class CartControllerTest {
         when(cartService.addItemsToCart("42", lines)).thenReturn(new CartResponse("42",
                 List.of(new CartResponse.Item("SKU-1", 2), new CartResponse.Item("SKU-2", 1))));
 
-        mvc.perform(post("/api/cart/items").header("X-User-Id", "42").contentType(MediaType.APPLICATION_JSON)
+        mvc.perform(post("/api/cart/items").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42")).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"items\":[{\"skuCode\":\"SKU-1\",\"quantity\":2},{\"skuCode\":\"SKU-2\",\"quantity\":1}]}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.items.length()").value(2))
@@ -190,7 +193,7 @@ class CartControllerTest {
                 "{\"items\":[{\"skuCode\":\"A\",\"quantity\":101}]}",
                 "{\"items\":[{\"skuCode\":\"A\"}]}",
                 tooMany)) {
-            mvc.perform(post("/api/cart/items").header("X-User-Id", "42").contentType(MediaType.APPLICATION_JSON).content(body))
+            mvc.perform(post("/api/cart/items").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42")).contentType(MediaType.APPLICATION_JSON).content(body))
                     .andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.detail").value("Validation failed"));
         }
@@ -202,7 +205,7 @@ class CartControllerTest {
         when(cartService.addItemsToCart(anyString(), any()))
                 .thenThrow(new NotFoundException("Products not found: X, Y"));
 
-        mvc.perform(post("/api/cart/items").header("X-User-Id", "42").contentType(MediaType.APPLICATION_JSON)
+        mvc.perform(post("/api/cart/items").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42")).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"items\":[{\"skuCode\":\"X\",\"quantity\":1},{\"skuCode\":\"Y\",\"quantity\":1}]}"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.detail").value("Products not found: X, Y"));
@@ -212,11 +215,11 @@ class CartControllerTest {
     void getAndRemove() throws Exception {
         when(cartService.getCart("42")).thenReturn(CartResponse.empty("42"));
 
-        mvc.perform(get("/api/cart").header("X-User-Id", "42"))
+        mvc.perform(get("/api/cart").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.items").isEmpty());
 
-        mvc.perform(delete("/api/cart/remove").header("X-User-Id", "42").param("skuCode", "SKU-1"))
+        mvc.perform(delete("/api/cart/remove").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42")).param("skuCode", "SKU-1"))
                 .andExpect(status().isNoContent());
         verify(cartService).removeItemFromCart("42", "SKU-1");
     }

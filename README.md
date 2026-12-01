@@ -138,13 +138,14 @@ Copy `.env.example` to `.env` and set `JWT_SECRET` (e.g. `openssl rand -base64 6
 ## Security model
 
 - **Authentication at the gateway.** Every route except the public ones needs `Authorization: Bearer <jwt>`. The gateway verifies the signature and expiry, then forwards `X-User-Id`, `X-User-Email` and `X-User-Role` to the service. It always removes any `X-User-*` headers the client sent, so they can't be spoofed.
+- **And again in every service (defence in depth).** product-, inventory-, cart- and order-service verify the token themselves, with the same `JWT_SECRET` (`JwtAuthenticationFilter`). They take `X-User-*` from the token's claims, whatever the request carried, and enforce the ADMIN rules again. So a request that reaches a service without passing the gateway (a misconfigured network, another compromised container) cannot act as any user. It gets 401, or 403 for a customer token on an admin endpoint. When order-service calls inventory-service, it forwards the user's token. auth-service already authenticates every request with its own Spring Security filter.
 - **Public:** `POST /api/users/register`, `POST /api/users/login`, `GET /api/products/**`.
 - **Admin only:** writes to `/api/products/**` and `/api/inventory/**`. Registration always creates `CUSTOMER` accounts. The first admin comes from `ADMIN_EMAIL` / `ADMIN_PASSWORD`.
-- **Per-user data:** cart and order use the gateway's `X-User-Id`, so a user can only see their own cart and orders.
+- **Per-user data:** cart and order use the user id from the verified token, so a user can only see their own cart and orders.
 - **Server-side prices:** order-service fetches prices from product-service and ignores any price the client sends.
 - **Login protection:** 5 failed attempts lock an account for 15 minutes (HTTP 429). Passwords must be 8–72 characters and are hashed with BCrypt.
 - **Not exposed:** the gateway exposes only the explicit routes (discovery auto-routes are off) and rejects path-traversal attempts.
-- **Network isolation:** the services trust the gateway's `X-User-*` headers, so they must not be reachable directly. With Docker Compose only the gateway is published, and the rest runs on an internal network. When the services run with `java -jar`, their ports are open on the host, so use that only for local development.
+- **Network isolation:** with Docker Compose only the gateway is published, and the rest runs on an internal network. This is a second layer now that every service checks the token itself. With `java -jar` the services' ports are open on the host, but they still need a valid token.
 - **Least-privilege databases:** under Compose, each service connects with its own MySQL user, limited to its own database.
 
 ## Tests and CI
@@ -250,7 +251,6 @@ curl -H "$A" "$G/api/inventory/SKU-PHONE"                       # stock reduced 
 
 These are being addressed. See [PLAN.md](PLAN.md):
 
-- Outside Docker, the services are reachable directly on their ports and trust the identity headers. Run them that way only for local development.
 
 ## Database schema
 

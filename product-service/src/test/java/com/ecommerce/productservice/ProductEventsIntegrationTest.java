@@ -1,5 +1,6 @@
 package com.ecommerce.productservice;
 
+import com.ecommerce.productservice.security.AdminMockMvc;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
@@ -38,7 +39,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
-@Import(TestcontainersConfiguration.class)
+@Import({TestcontainersConfiguration.class, AdminMockMvc.class})
 class ProductEventsIntegrationTest {
 
     @Autowired

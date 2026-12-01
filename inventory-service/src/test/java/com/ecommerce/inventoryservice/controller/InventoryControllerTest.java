@@ -1,5 +1,7 @@
 package com.ecommerce.inventoryservice.controller;
 
+import com.ecommerce.inventoryservice.security.AdminMockMvc;
+import org.springframework.context.annotation.Import;
 import com.ecommerce.inventoryservice.dto.InventoryResponse;
 import com.ecommerce.inventoryservice.exception.NotFoundException;
 import com.ecommerce.inventoryservice.service.InventoryService;
@@ -24,6 +26,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @WebMvcTest(InventoryController.class)
+@Import(AdminMockMvc.class)
 class InventoryControllerTest {
 
     @Autowired

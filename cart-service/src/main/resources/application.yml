@@ -45,6 +45,11 @@ springdoc:
   # list every status, without the right codes (the handlers return a ProblemDetail).
   override-with-generic-response: false
 
+# No default: must come from the environment or .env (the same value as auth-service and the gateway).
+# The service verifies every token itself; see JwtAuthenticationFilter.
+jwt:
+  secret: ${JWT_SECRET}
+
 # Observability: traces to Zipkin (trace and span ids are also in every log line) and metrics for
 # Prometheus at /actuator/prometheus. See "Observability" in the README.
 management:
