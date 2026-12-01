@@ -126,7 +126,12 @@ Phases are ordered so that each one leaves the system in a runnable state. Do no
   - Tests: stub HTTP servers behind the real clients (timeout cut-off, circuit opens and stops calling, 4xx ignored, per-client circuits through `POST /api/order`). Checked on the Compose stack: with inventory-service stopped, the first order waits for the 2 s connect timeout, the next ones fail in ~30 ms, and orders work again ~5 s after a restart.
 - [x] Pagination on `GET /api/products` (done 2026-11-29): `?page=0&size=20&sort=price,desc` → `{content, page, size, totalElements, totalPages}`. Explicit, validated parameters instead of a raw `Pageable` (which would sort by any entity property and turn an unknown one into a 500): `size` 1–100, `sort` limited to `id`/`name`/`price`, anything else is a 400. `id` is always the last sort key, so pages never overlap or skip equal values. Own response record, because Spring Data's `Page` JSON is not a stable format. Breaking change for the list endpoint (no client depended on the array yet). Smoke test: 44 checks.
 - [x] `@EntityGraph`/fetch join for cart items and order line items to avoid N+1 (done in Phase 2).
-- [ ] Optional: cache product lookups (Caffeine/Redis).
+- [x] **Cache product lookups** (done 2026-12-01). Caffeine in product-service, with three fixed caches: `products` (id), `productPages` (page/size/sort) and `productsBySku` (lower-case SKU).
+  - `getPrices` answers cached SKUs from the cache and queries only the rest, in one query; `/validate` uses the same cache. Unknown SKUs are never cached.
+  - Update and delete empty that product's entries and all pages; create empties the pages. The `TransactionAwareCacheManagerProxy` defers this until after the commit, so a concurrent read cannot repopulate the old value.
+  - TTL 60 s (`PRODUCT_CACHE_TTL`) bounds staleness across instances. Caffeine rather than Redis: one instance today, no extra container, and the TTL covers scale-out. Callers (cart, order) deliberately cache nothing, so order prices stay authoritative.
+  - `recordStats` feeds `cache_gets_total` to Prometheus, and a dashboard panel shows the hit ratio (the smoke run: 70 % for prices by SKU).
+  - Tests: `ProductCachingTest` (real caches, counted repository calls: reads cached, not-found not cached, only uncached SKUs queried in any case, changes visible at once, pages per key). Smoke test: a price change is seen at once by id and by SKU (69 checks).
 
 ## Phase 6 — Testing (2–3 days) ✅ done 2026-11-29
 

@@ -55,6 +55,21 @@ product-service, order-service and inventory-service never call Kafka from a bus
 
 Delivery is at least once (a crash between the send and the delete sends a message again), and every consumer is idempotent. All messages are keyed, product events by SKU and order messages by order number, which keeps the events for one entity in order. The wire format is a JSON body plus a logical type id (`orderPlaced`, `stockReserved`, ...) in the `__TypeId__` header, which each consumer maps to its own class.
 
+### Caching the catalogue
+
+product-service keeps catalogue reads in memory (Caffeine, `CacheConfig`), because they far outnumber changes: order- and cart-service look up prices on every request.
+
+| Cache | Key | Serves |
+|---|---|---|
+| `products` | id | `GET /api/products/{id}` |
+| `productPages` | page, size, sort | `GET /api/products` |
+| `productsBySku` | SKU (any case) | `GET /api/products/prices` (only uncached SKUs are queried), `/validate` |
+
+- **Never stale on one instance:** updating or deleting a product empties its entries, and creating one empties the pages. The cache manager is transaction-aware, so this happens after the commit and a concurrent read cannot put the old value back. Unknown SKUs are not cached, so a new product is found at once.
+- **Several instances:** each has its own cache, so a change made through one instance can take up to the TTL (`PRODUCT_CACHE_TTL`, default 60 s) to reach the others. A shared cache (Redis) would close that gap if product-service were scaled out.
+- **Order prices** are still taken from product-service on every order. Nothing caches them outside product-service.
+- Hit ratio per cache: the Grafana dashboard, or `cache_gets_total{result="hit"|"miss"}` in Prometheus.
+
 ## Quick start (Docker)
 
 Requires Docker with Compose v2 and about 4 GB of free RAM.
@@ -261,4 +276,4 @@ Each service owns its schema as [Flyway](https://documentation.red-gate.com/fd) 
 
 ## Tech stack
 
-Java 21 · Spring Boot 4.2 · Spring Cloud Gateway (WebFlux) · Netflix Eureka · OpenFeign · Spring Data JPA · MySQL · Apache Kafka · Spring Security · JJWT · Micrometer (Brave tracing, Prometheus) · Zipkin · Grafana · springdoc-openapi · Lombok · Maven
+Java 21 · Spring Boot 4.2 · Spring Cloud Gateway (WebFlux) · Netflix Eureka · OpenFeign · Spring Data JPA · MySQL · Apache Kafka · Spring Security · JJWT · Micrometer (Brave tracing, Prometheus) · Zipkin · Grafana · springdoc-openapi · Caffeine · Lombok · Maven

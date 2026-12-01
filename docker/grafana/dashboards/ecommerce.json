@@ -1,7 +1,7 @@
 {
   "uid": "ecommerce-overview",
   "title": "E-commerce microservices",
-  "description": "Traffic, latency, errors, orders, outbox and circuit breakers for every service. Traces: Zipkin on http://localhost:9411",
+  "description": "Traffic, latency, errors, orders, outbox, circuit breakers and the product cache for every service. Traces: Zipkin on http://localhost:9411",
   "tags": [
     "ecommerce"
   ],
@@ -421,6 +421,57 @@
           "expr": "sum by (application) (jvm_memory_used_bytes{area=\"heap\"})",
           "legendFormat": "{{application}}",
           "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Product cache hit ratio",
+      "description": "Share of catalogue reads in product-service answered from its in-memory cache, per cache (products by id, catalogue pages, prices by SKU).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 32
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1,
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "legendFormat": "{{cache}}",
+          "expr": "sum by (cache) (rate(cache_gets_total{application=\"product-service\",result=\"hit\"}[$__rate_interval])) / sum by (cache) (rate(cache_gets_total{application=\"product-service\"}[$__rate_interval]))"
         }
       ]
     }

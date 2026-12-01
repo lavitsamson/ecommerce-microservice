@@ -44,6 +44,13 @@ spring:
 outbox:
   poll-interval-ms: ${OUTBOX_POLL_INTERVAL_MS:250}
 
+# Caches for catalogue reads (see CacheConfig): entries expire after the TTL at the latest, and are
+# removed as soon as the product changes.
+product:
+  cache:
+    ttl: ${PRODUCT_CACHE_TTL:60s}
+    max-size: ${PRODUCT_CACHE_MAX_SIZE:10000}
+
 # OpenAPI description at /v3/api-docs, shown in the gateway's Swagger UI.
 springdoc:
   # Errors are described per operation. Generated from the exception handlers, every operation would
