@@ -279,6 +279,17 @@ class OrderServiceTest {
         }
 
         @Test
+        void theStoredOrderNumberIsUsedNotTheRequestsSpelling() {
+            Order order = withLines(OrderStatus.CONFIRMED);
+            when(orderRepository.lockByOrderNumberAndUserId("O-1", USER)).thenReturn(Optional.of(order));
+
+            orderService.cancelByCustomer(USER, "O-1");
+
+            verify(outbox).add(eq("order-events"), eq("o-1"), eq("orderCancelled"),
+                    argThat(e -> ((OrderCancelledEvent) e).orderNumber().equals("o-1")));
+        }
+
+        @Test
         void pendingOrderCanBeCancelledToo() {
             Order order = withLines(OrderStatus.PENDING);
             when(orderRepository.lockByOrderNumberAndUserId("o-1", USER)).thenReturn(Optional.of(order));

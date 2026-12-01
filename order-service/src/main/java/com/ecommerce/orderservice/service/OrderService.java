@@ -130,9 +130,12 @@ public class OrderService {
      * @throws ConflictException if the order is already cancelled
      */
     @Transactional
-    public OrderResponse cancelByCustomer(String userId, String orderNumber) {
-        Order order = orderRepository.lockByOrderNumberAndUserId(orderNumber, userId)
+    public OrderResponse cancelByCustomer(String userId, String requestedOrderNumber) {
+        Order order = orderRepository.lockByOrderNumberAndUserId(requestedOrderNumber, userId)
                 .orElseThrow(() -> new NotFoundException("Order not found"));
+        // From here on only the stored order number: the request's spelling may differ in case (MySQL
+        // matches without regard to it), which would change the Kafka key, and it must not reach the logs.
+        String orderNumber = order.getOrderNumber();
         if (order.getStatus() == OrderStatus.CANCELLED) {
             throw new ConflictException("Order is already cancelled");
         }
