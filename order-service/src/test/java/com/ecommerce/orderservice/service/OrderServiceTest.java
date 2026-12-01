@@ -1,5 +1,7 @@
 package com.ecommerce.orderservice.service;
 
+import com.ecommerce.orderservice.client.CartServiceClient;
+import com.ecommerce.orderservice.dto.CartResponse;
 import com.ecommerce.orderservice.client.InventoryServiceClient;
 import com.ecommerce.orderservice.client.ProductServiceClient;
 import com.ecommerce.orderservice.dto.InventoryResponse;
@@ -58,6 +60,8 @@ class OrderServiceTest {
     @Mock
     private ProductServiceClient productServiceClient;
     @Mock
+    private CartServiceClient cartServiceClient;
+    @Mock
     private Outbox outbox;
     @Spy
     private SimpleMeterRegistry meters = new SimpleMeterRegistry();
@@ -104,7 +108,7 @@ class OrderServiceTest {
 
             verify(outbox).add("order-events", response.orderNumber(), "orderPlaced",
                     new OrderPlacedEvent(response.orderNumber(), List.of(
-                            new OrderPlacedEvent.Item("A", 3), new OrderPlacedEvent.Item("B", 1))));
+                            new OrderPlacedEvent.Item("A", 3), new OrderPlacedEvent.Item("B", 1)), USER, false));
             assertThat(meters.get("orders").tag("event", "placed").counter().count()).isEqualTo(1);
         }
 
@@ -189,6 +193,63 @@ class OrderServiceTest {
             assertThatThrownBy(() -> orderService.placeOrder(USER, request("SKU-1", 2)))
                     .isInstanceOf(OutOfStockException.class)
                     .hasMessage("Insufficient stock for: SKU-1");
+        }
+    }
+
+    @Nested
+    class Checkout {
+
+        @Test
+        void theCartsLinesAreOrderedAndTheEventSaysSo() {
+            when(cartServiceClient.getCart()).thenReturn(new CartResponse(USER, List.of(
+                    new CartResponse.Item("A", 3), new CartResponse.Item("B", 1))));
+            when(productServiceClient.getPrices(List.of("A", "B"))).thenReturn(List.of(
+                    new ProductPriceResponse("A", new BigDecimal("2.50")),
+                    new ProductPriceResponse("B", new BigDecimal("10.00"))));
+            when(inventoryServiceClient.isInStock(List.of("A", "B"))).thenReturn(List.of(
+                    new InventoryResponse("A", true, 10), new InventoryResponse("B", true, 1)));
+            when(orderRepository.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
+
+            OrderResponse response = orderService.checkout(USER);
+
+            assertThat(response.status()).isEqualTo(OrderStatus.PENDING);
+            assertThat(response.totalAmount()).isEqualByComparingTo("17.50");
+            verify(outbox).add("order-events", response.orderNumber(), "orderPlaced",
+                    new OrderPlacedEvent(response.orderNumber(), List.of(
+                            new OrderPlacedEvent.Item("A", 3), new OrderPlacedEvent.Item("B", 1)), USER, true));
+        }
+
+        @Test
+        void anEmptyCartCannotBeOrdered() {
+            when(cartServiceClient.getCart()).thenReturn(new CartResponse(USER, List.of()));
+
+            assertThatThrownBy(() -> orderService.checkout(USER))
+                    .isInstanceOf(InvalidOrderException.class)
+                    .hasMessage("The cart is empty");
+            verifyNoInteractions(productServiceClient, inventoryServiceClient, outbox);
+        }
+
+        @Test
+        void aCartWithMoreLinesThanAnOrderMayHaveIsRejected() {
+            List<CartResponse.Item> lines = java.util.stream.IntStream.rangeClosed(1, 51)
+                    .mapToObj(i -> new CartResponse.Item("S" + i, 1)).toList();
+            when(cartServiceClient.getCart()).thenReturn(new CartResponse(USER, lines));
+
+            assertThatThrownBy(() -> orderService.checkout(USER))
+                    .isInstanceOf(InvalidOrderException.class)
+                    .hasMessageContaining("at most 50");
+            verifyNoInteractions(productServiceClient, outbox);
+        }
+
+        @Test
+        void outOfStockDuringCheckoutStoresNothing() {
+            when(cartServiceClient.getCart()).thenReturn(new CartResponse(USER, List.of(new CartResponse.Item("A", 5))));
+            when(productServiceClient.getPrices(anyList())).thenReturn(List.of(new ProductPriceResponse("A", BigDecimal.ONE)));
+            when(inventoryServiceClient.isInStock(anyList())).thenReturn(List.of(new InventoryResponse("A", true, 2)));
+
+            assertThatThrownBy(() -> orderService.checkout(USER)).isInstanceOf(OutOfStockException.class);
+            verify(orderRepository, never()).save(any());
+            verifyNoInteractions(outbox);
         }
     }
 

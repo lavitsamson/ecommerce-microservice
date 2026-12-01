@@ -1,5 +1,7 @@
 package com.ecommerce.orderservice;
 
+import com.ecommerce.orderservice.client.CartServiceClient;
+import com.ecommerce.orderservice.dto.CartResponse;
 import com.ecommerce.orderservice.security.TestTokens;
 import org.springframework.http.HttpHeaders;
 import com.ecommerce.orderservice.client.InventoryServiceClient;
@@ -76,6 +78,8 @@ class OrderSagaIntegrationTest {
     private ProductServiceClient productServiceClient;
     @MockitoBean
     private InventoryServiceClient inventoryServiceClient;
+    @MockitoBean
+    private CartServiceClient cartServiceClient;
 
     private KafkaProducer<String, String> producer;
     private KafkaConsumer<String, String> orderEvents;
@@ -242,6 +246,22 @@ class OrderSagaIntegrationTest {
                 .andExpect(jsonPath("$.paths['/api/order'].post.responses['201']").exists())
                 .andReturn().getResponse().getContentAsString();
         assertThat(spec).doesNotContain("X-User-Id");
+    }
+
+    @Test
+    void checkoutOrdersTheCartAndTellsCartServiceWhoseCartItWas() throws Exception {
+        when(cartServiceClient.getCart()).thenReturn(new CartResponse("77", List.of(new CartResponse.Item("A", 2))));
+
+        String response = mvc.perform(post("/api/order/checkout").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("77")))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.items[0].skuCode").value("A"))
+                .andExpect(jsonPath("$.items[0].quantity").value(2))
+                .andReturn().getResponse().getContentAsString();
+        String orderNumber = json.readTree(response).get("orderNumber").asText();
+
+        JsonNode placed = json.readTree(orderEventRecords(orderNumber, 1).get(0).value());
+        assertThat(placed.get("userId").asText()).isEqualTo("77");
+        assertThat(placed.get("fromCart").asBoolean()).isTrue();
     }
 
     @Test

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end smoke test through the API gateway: catalogue, inventory, cart, the order saga
-# (including a concurrent oversell attempt), order cancellation, error responses, access control,
+# (including a concurrent oversell attempt), order cancellation, checkout, error responses, access control,
 # tracing (one trace per request in Zipkin, across services and Kafka) and the API docs.
 #
 # Usage:   scripts/e2e-smoke.sh [gateway-url] [zipkin-url]
@@ -133,6 +133,16 @@ check "cancel again -> 409" 409 "$(code -X POST -H "$C" "$G/api/order/$ORDER/can
 sleep 3 # order-events -> inventory
 check "  reserved stock put back, 2 -> 4" 4 "$(curl -s -H "$C" "$G/api/inventory/$PHONE" | json 'd["quantity"]')"
 
+echo "--- checkout (cart -> order)"
+# Alice's cart still holds PHONE x3 and CASE x1; PHONE stock is 4, CASE 10.
+check "checkout -> 201" 201 "$(code -X POST -H "$C" "$G/api/order/checkout")"
+CHECKOUT=$(body | json 'd["orderNumber"]')
+check "  the cart's lines, server prices" "[('$PHONE', 3), ('$CASE', 1)] 1369.5"   "$(body | json 'str([(i["skuCode"],i["quantity"]) for i in d["items"]]) + " " + str(d["totalAmount"])')"
+sleep 3 # order-events -> cart-service and inventory-service
+check "  cart emptied" "[]" "$(curl -s -H "$C" "$G/api/cart" | json 'd["items"]')"
+check "  order CONFIRMED, stock 4 -> 1" "CONFIRMED 1"   "$(curl -s -H "$C" "$G/api/order/$CHECKOUT" | json 'd["status"]') $(curl -s -H "$C" "$G/api/inventory/$PHONE" | json 'd["quantity"]')"
+check "empty cart -> 400" 400 "$(code -X POST -H "$C" "$G/api/order/checkout")"
+
 echo "--- delete propagation"
 check "delete product -> 204" 204 "$(code -X DELETE -H "$A" "$G/api/products/$TEMP_ID")"
 sleep 3
@@ -153,8 +163,9 @@ fi
 echo "--- observability"
 check "gateway metrics not public -> 404" 404 "$(code "$G/actuator/prometheus")"
 ZTRACE=$(curl -s "$Z/api/v2/trace/$TRACE")
-check "order trace covers gateway and services" "api-gateway inventory-service order-service product-service"   "$(echo "$ZTRACE" | json "' '.join(sorted({s['localEndpoint']['serviceName'] for s in d}))")"
-check "  and both Kafka hops (via the outbox)" "inventory-service order-service"   "$(echo "$ZTRACE" | json "' '.join(sorted({s['localEndpoint']['serviceName'] for s in d if s.get('kind') == 'CONSUMER'}))")"
+# cart-service consumes order-events too (it only acts on orders placed from the cart).
+check "order trace covers gateway and services" "api-gateway cart-service inventory-service order-service product-service"   "$(echo "$ZTRACE" | json "' '.join(sorted({s['localEndpoint']['serviceName'] for s in d}))")"
+check "  and both Kafka hops (via the outbox)" "cart-service inventory-service order-service"   "$(echo "$ZTRACE" | json "' '.join(sorted({s['localEndpoint']['serviceName'] for s in d if s.get('kind') == 'CONSUMER'}))")"
 
 echo "--- API docs"
 check "Swagger UI -> 200" 200 "$(code -L "$G/swagger-ui.html")"

@@ -198,8 +198,10 @@ services:
       DB_USERNAME: cart_service
       DB_PASSWORD: ${CART_DB_PASSWORD}
       JWT_SECRET: ${JWT_SECRET}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
     depends_on:
       mysql: { condition: service_healthy }
+      kafka: { condition: service_healthy }
       eureka-server: { condition: service_healthy }
     healthcheck:
       <<: *healthcheck

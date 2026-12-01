@@ -35,6 +35,14 @@ public class OrderController {
         return orderService.placeOrder(userId, orderRequest);
     }
 
+    @Operation(summary = "Order everything in my cart",
+            description = "Like placing an order with the cart's lines; returns 201 with status PENDING. The cart is emptied of the ordered quantities a moment later (items added meanwhile stay). 400 empty cart, unknown SKU or more than 50 products; 409 not enough stock; 503 a required service is down.")
+    @PostMapping("/checkout")
+    @ResponseStatus(HttpStatus.CREATED)
+    public OrderResponse checkout(@RequestHeader(USER_ID_HEADER) String userId) {
+        return orderService.checkout(userId);
+    }
+
     @Operation(summary = "My orders, newest first")
     @GetMapping
     public List<OrderResponse> myOrders(@RequestHeader(USER_ID_HEADER) String userId) {

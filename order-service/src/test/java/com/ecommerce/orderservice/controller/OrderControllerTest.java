@@ -151,6 +151,24 @@ class OrderControllerTest {
     }
 
     @Test
+    void checkoutReturns201Pending() throws Exception {
+        when(orderService.checkout("42")).thenReturn(pending());
+
+        mvc.perform(post("/api/order/checkout").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42")))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value("PENDING"));
+    }
+
+    @Test
+    void checkoutOfAnEmptyCartIsABadRequest() throws Exception {
+        when(orderService.checkout("42")).thenThrow(new InvalidOrderException("The cart is empty"));
+
+        mvc.perform(post("/api/order/checkout").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42")))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.detail").value("The cart is empty"));
+    }
+
+    @Test
     void cancelReturnsTheCancelledOrder() throws Exception {
         when(orderService.cancelByCustomer("42", "o-1")).thenReturn(new OrderResponse("o-1", OrderStatus.CANCELLED,
                 "Cancelled by customer", LocalDateTime.of(2026, 1, 1, 12, 0), new BigDecimal("5.00"), List.of()));
