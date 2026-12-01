@@ -7,12 +7,16 @@ import com.ecommerce.orderservice.dto.OrderLineItemsDto;
 import com.ecommerce.orderservice.dto.OrderRequest;
 import com.ecommerce.orderservice.dto.OrderResponse;
 import com.ecommerce.orderservice.dto.ProductPriceResponse;
+import com.ecommerce.orderservice.event.OrderCancelledEvent;
 import com.ecommerce.orderservice.event.OrderPlacedEvent;
+import com.ecommerce.orderservice.exception.ConflictException;
 import com.ecommerce.orderservice.exception.InvalidOrderException;
 import com.ecommerce.orderservice.exception.NotFoundException;
 import com.ecommerce.orderservice.exception.OutOfStockException;
 import com.ecommerce.orderservice.model.Order;
+import com.ecommerce.orderservice.model.OrderLineItems;
 import com.ecommerce.orderservice.model.OrderStatus;
+import com.ecommerce.orderservice.outbox.Outbox;
 import com.ecommerce.orderservice.repository.OrderRepository;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -21,7 +25,6 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.context.ApplicationEventPublisher;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -33,7 +36,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -51,7 +56,7 @@ class OrderServiceTest {
     @Mock
     private ProductServiceClient productServiceClient;
     @Mock
-    private ApplicationEventPublisher events;
+    private Outbox outbox;
     @InjectMocks
     private OrderService orderService;
 
@@ -93,8 +98,9 @@ class OrderServiceTest {
             verify(orderRepository).save(saved.capture());
             assertThat(saved.getValue().getUserId()).isEqualTo(USER);
 
-            verify(events).publishEvent(new OrderPlacedEvent(response.orderNumber(), List.of(
-                    new OrderPlacedEvent.Item("A", 3), new OrderPlacedEvent.Item("B", 1))));
+            verify(outbox).add("order-events", response.orderNumber(), "orderPlaced",
+                    new OrderPlacedEvent(response.orderNumber(), List.of(
+                            new OrderPlacedEvent.Item("A", 3), new OrderPlacedEvent.Item("B", 1))));
         }
 
         @Test
@@ -118,7 +124,7 @@ class OrderServiceTest {
             assertThatThrownBy(() -> orderService.placeOrder(USER, request("A", 1, "GHOST", 1)))
                     .isInstanceOf(InvalidOrderException.class)
                     .hasMessage("Unknown products: GHOST");
-            verifyNoInteractions(inventoryServiceClient, events);
+            verifyNoInteractions(inventoryServiceClient, outbox);
             verify(orderRepository, never()).save(any());
         }
 
@@ -141,7 +147,7 @@ class OrderServiceTest {
                     .isInstanceOf(OutOfStockException.class)
                     .hasMessage("Insufficient stock for: A, B");
             verify(orderRepository, never()).save(any());
-            verifyNoInteractions(events);
+            verifyNoInteractions(outbox);
         }
 
         @Test
@@ -165,8 +171,8 @@ class OrderServiceTest {
 
             assertThat(response.items()).containsExactly(new OrderResponse.Item("SKU-1", new BigDecimal("2.00"), 3));
             assertThat(response.totalAmount()).isEqualByComparingTo("6.00");
-            verify(events).publishEvent(argThat((OrderPlacedEvent e) ->
-                    e.items().equals(List.of(new OrderPlacedEvent.Item("SKU-1", 3)))));
+            verify(outbox).add(eq("order-events"), anyString(), eq("orderPlaced"), argThat(e ->
+                    ((OrderPlacedEvent) e).items().equals(List.of(new OrderPlacedEvent.Item("SKU-1", 3)))));
         }
 
         @Test
@@ -209,7 +215,7 @@ class OrderServiceTest {
         @Test
         void confirmMovesPendingToConfirmed() {
             Order order = pending("o-1");
-            when(orderRepository.findByOrderNumber("o-1")).thenReturn(Optional.of(order));
+            when(orderRepository.lockByOrderNumber("o-1")).thenReturn(Optional.of(order));
 
             orderService.confirm("o-1");
 
@@ -220,7 +226,7 @@ class OrderServiceTest {
         @Test
         void cancelRecordsTheReason() {
             Order order = pending("o-1");
-            when(orderRepository.findByOrderNumber("o-1")).thenReturn(Optional.of(order));
+            when(orderRepository.lockByOrderNumber("o-1")).thenReturn(Optional.of(order));
 
             orderService.cancel("o-1", "Insufficient stock for A");
 
@@ -232,7 +238,7 @@ class OrderServiceTest {
         void aFinishedOrderIgnoresLaterReplies() {
             Order order = pending("o-1");
             order.setStatus(OrderStatus.CONFIRMED);
-            when(orderRepository.findByOrderNumber("o-1")).thenReturn(Optional.of(order));
+            when(orderRepository.lockByOrderNumber("o-1")).thenReturn(Optional.of(order));
 
             orderService.cancel("o-1", "late duplicate");
 
@@ -242,8 +248,91 @@ class OrderServiceTest {
 
         @Test
         void replyForUnknownOrderIsIgnored() {
-            when(orderRepository.findByOrderNumber("ghost")).thenReturn(Optional.empty());
+            when(orderRepository.lockByOrderNumber("ghost")).thenReturn(Optional.empty());
             orderService.confirm("ghost"); // no exception: the message must not be retried forever
+        }
+    }
+
+    @Nested
+    class CustomerCancellation {
+
+        private Order withLines(OrderStatus status) {
+            Order order = pending("o-1");
+            order.setStatus(status);
+            order.setOrderLineItemsList(List.of(
+                    OrderLineItems.builder().skuCode("A").quantity(2).price(BigDecimal.ONE).build(),
+                    OrderLineItems.builder().skuCode("B").quantity(1).price(BigDecimal.ONE).build()));
+            return order;
+        }
+
+        @Test
+        void confirmedOrderIsCancelledAndInventoryIsToldWhatToPutBack() {
+            Order order = withLines(OrderStatus.CONFIRMED);
+            when(orderRepository.lockByOrderNumberAndUserId("o-1", USER)).thenReturn(Optional.of(order));
+
+            OrderResponse response = orderService.cancelByCustomer(USER, "o-1");
+
+            assertThat(response.status()).isEqualTo(OrderStatus.CANCELLED);
+            assertThat(response.statusReason()).isEqualTo("Cancelled by customer");
+            verify(outbox).add("order-events", "o-1", "orderCancelled", new OrderCancelledEvent("o-1", List.of(
+                    new OrderPlacedEvent.Item("A", 2), new OrderPlacedEvent.Item("B", 1))));
+        }
+
+        @Test
+        void theStoredOrderNumberIsUsedNotTheRequestsSpelling() {
+            Order order = withLines(OrderStatus.CONFIRMED);
+            when(orderRepository.lockByOrderNumberAndUserId("O-1", USER)).thenReturn(Optional.of(order));
+
+            orderService.cancelByCustomer(USER, "O-1");
+
+            verify(outbox).add(eq("order-events"), eq("o-1"), eq("orderCancelled"),
+                    argThat(e -> ((OrderCancelledEvent) e).orderNumber().equals("o-1")));
+        }
+
+        @Test
+        void pendingOrderCanBeCancelledToo() {
+            Order order = withLines(OrderStatus.PENDING);
+            when(orderRepository.lockByOrderNumberAndUserId("o-1", USER)).thenReturn(Optional.of(order));
+
+            orderService.cancelByCustomer(USER, "o-1");
+
+            assertThat(order.getStatus()).isEqualTo(OrderStatus.CANCELLED);
+            verify(outbox).add(eq("order-events"), eq("o-1"), eq("orderCancelled"), any());
+        }
+
+        @Test
+        void alreadyCancelledOrderIsAConflictAndSendsNothing() {
+            Order order = withLines(OrderStatus.CANCELLED);
+            order.setStatusReason("Insufficient stock for A");
+            when(orderRepository.lockByOrderNumberAndUserId("o-1", USER)).thenReturn(Optional.of(order));
+
+            assertThatThrownBy(() -> orderService.cancelByCustomer(USER, "o-1"))
+                    .isInstanceOf(ConflictException.class)
+                    .hasMessage("Order is already cancelled");
+            assertThat(order.getStatusReason()).isEqualTo("Insufficient stock for A");
+            verifyNoInteractions(outbox);
+        }
+
+        @Test
+        void someoneElsesOrderIsNotFound() {
+            when(orderRepository.lockByOrderNumberAndUserId("o-1", "intruder")).thenReturn(Optional.empty());
+
+            assertThatThrownBy(() -> orderService.cancelByCustomer("intruder", "o-1"))
+                    .isInstanceOf(NotFoundException.class);
+            verifyNoInteractions(outbox);
+        }
+
+        @Test
+        void aStockReplyAfterTheCancellationIsIgnored() {
+            Order order = withLines(OrderStatus.PENDING);
+            when(orderRepository.lockByOrderNumberAndUserId("o-1", USER)).thenReturn(Optional.of(order));
+            when(orderRepository.lockByOrderNumber("o-1")).thenReturn(Optional.of(order));
+
+            orderService.cancelByCustomer(USER, "o-1");
+            orderService.confirm("o-1");
+
+            assertThat(order.getStatus()).isEqualTo(OrderStatus.CANCELLED);
+            assertThat(order.getStatusReason()).isEqualTo("Cancelled by customer");
         }
     }
 }

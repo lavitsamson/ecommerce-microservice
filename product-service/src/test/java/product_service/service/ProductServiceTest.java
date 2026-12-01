@@ -6,7 +6,6 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -20,6 +19,7 @@ import product_service.event.ProductDeletedEvent;
 import product_service.exception.ConflictException;
 import product_service.exception.NotFoundException;
 import product_service.model.Product;
+import product_service.outbox.Outbox;
 import product_service.repository.ProductRepository;
 
 import java.math.BigDecimal;
@@ -40,7 +40,7 @@ class ProductServiceTest {
     @Mock
     private ProductRepository repository;
     @Mock
-    private ApplicationEventPublisher events;
+    private Outbox outbox;
     @InjectMocks
     private ProductService service;
 
@@ -61,7 +61,7 @@ class ProductServiceTest {
                 new ProductRequest("  Phone ", "A phone", new BigDecimal("199.99"), 25, " SKU-1 "));
 
         assertThat(response).isEqualTo(new ProductResponse(10L, "Phone", "A phone", new BigDecimal("199.99"), "SKU-1"));
-        verify(events).publishEvent(new ProductCreatedEvent("SKU-1", 25));
+        verify(outbox).add("product-events", "SKU-1", "productCreated", new ProductCreatedEvent("SKU-1", 25));
     }
 
     @Test
@@ -71,7 +71,7 @@ class ProductServiceTest {
 
         service.createProduct(new ProductRequest("Phone", null, BigDecimal.TEN, null, "SKU-1"));
 
-        verify(events).publishEvent(new ProductCreatedEvent("SKU-1", 0));
+        verify(outbox).add("product-events", "SKU-1", "productCreated", new ProductCreatedEvent("SKU-1", 0));
     }
 
     @Test
@@ -81,7 +81,7 @@ class ProductServiceTest {
         assertThatThrownBy(() -> service.createProduct(new ProductRequest("Phone", null, BigDecimal.TEN, 1, "SKU-1")))
                 .isInstanceOf(ConflictException.class);
         verify(repository, never()).saveAndFlush(any());
-        verifyNoInteractions(events);
+        verifyNoInteractions(outbox);
     }
 
     @Test
@@ -93,7 +93,7 @@ class ProductServiceTest {
                 new ProductUpdateRequest(" New name ", "New text", new BigDecimal("149.00")));
 
         assertThat(response).isEqualTo(new ProductResponse(10L, "New name", "New text", new BigDecimal("149.00"), "SKU-1"));
-        verifyNoInteractions(events);
+        verifyNoInteractions(outbox);
     }
 
     @Test
@@ -112,7 +112,7 @@ class ProductServiceTest {
         service.deleteProduct(10L);
 
         verify(repository).delete(existing);
-        verify(events).publishEvent(new ProductDeletedEvent("SKU-1"));
+        verify(outbox).add("product-events", "SKU-1", "productDeleted", new ProductDeletedEvent("SKU-1"));
     }
 
     @Test
@@ -120,7 +120,7 @@ class ProductServiceTest {
         when(repository.findById(99L)).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> service.deleteProduct(99L)).isInstanceOf(NotFoundException.class);
-        verifyNoInteractions(events);
+        verifyNoInteractions(outbox);
     }
 
     @Test

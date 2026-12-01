@@ -7,7 +7,7 @@ import java.time.Instant;
 
 /**
  * Outcome of a stock reservation for one order. The unique order number makes the
- * order-placed consumer idempotent: a redelivered event never deducts stock twice.
+ * order-events consumer idempotent: a redelivered event never deducts (or puts back) stock twice.
  */
 @Entity
 @Table(name = "stock_reservation")
@@ -18,7 +18,8 @@ import java.time.Instant;
 @Builder
 public class StockReservation {
 
-    public enum Status { RESERVED, REJECTED }
+    /** RESERVED: stock deducted. REJECTED: nothing deducted. RELEASED: deducted, then put back (order cancelled). */
+    public enum Status { RESERVED, REJECTED, RELEASED }
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)

@@ -35,13 +35,19 @@ spring:
         "[spring.deserializer.value.delegate.class]": org.springframework.kafka.support.serializer.JacksonJsonDeserializer
         "[spring.json.trusted.packages]": com.ecommerce.inventoryservice.event
         # Logical type ids sent by product-service and order-service -> local classes.
-        "[spring.json.type.mapping]": productCreated:com.ecommerce.inventoryservice.event.ProductCreatedEvent,productDeleted:com.ecommerce.inventoryservice.event.ProductDeletedEvent,orderPlaced:com.ecommerce.inventoryservice.event.OrderPlacedEvent
+        "[spring.json.type.mapping]": productCreated:com.ecommerce.inventoryservice.event.ProductCreatedEvent,productDeleted:com.ecommerce.inventoryservice.event.ProductDeletedEvent,orderPlaced:com.ecommerce.inventoryservice.event.OrderPlacedEvent,orderCancelled:com.ecommerce.inventoryservice.event.OrderCancelledEvent
+    # Only the outbox relay produces: it sends the stored JSON as is, with the logical type id
+    # (stockReserved, stockRejected) in the __TypeId__ header.
     producer:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
-      value-serializer: org.springframework.kafka.support.serializer.JacksonJsonSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
       properties:
-        # Saga replies to order-service, sent with logical type ids.
-        "[spring.json.type.mapping]": stockReserved:com.ecommerce.inventoryservice.event.StockReservedEvent,stockRejected:com.ecommerce.inventoryservice.event.StockRejectedEvent
+        # Give up quickly when Kafka is unreachable; the message stays in the outbox for the next run.
+        "[max.block.ms]": 5000
+
+# How often the relay looks for unsent outbox messages.
+outbox:
+  poll-interval-ms: ${OUTBOX_POLL_INTERVAL_MS:250}
 
 eureka:
   client:

@@ -81,7 +81,8 @@ class FlywayBaselineTest {
         assertThat(history).extracting(row -> row.get("version"), row -> row.get("type"), row -> row.get("success"))
                 .containsExactly(
                         tuple("1", "BASELINE", true),
-                        tuple("2", "SQL", true));
+                        tuple("2", "SQL", true),
+                        tuple("3", "SQL", true));
     }
 
     @Test

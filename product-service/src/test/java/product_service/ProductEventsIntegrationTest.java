@@ -17,7 +17,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
-import product_service.event.KafkaProducer;
+import product_service.config.KafkaTopicConfig;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -57,7 +57,7 @@ class ProductEventsIntegrationTest {
                 ConsumerConfig.GROUP_ID_CONFIG, "test-" + UUID.randomUUID(),
                 ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest"
         ), new StringDeserializer(), new StringDeserializer());
-        consumer.subscribe(List.of(KafkaProducer.PRODUCT_EVENTS_TOPIC));
+        consumer.subscribe(List.of(KafkaTopicConfig.PRODUCT_EVENTS_TOPIC));
     }
 
     @AfterEach

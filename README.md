@@ -22,7 +22,7 @@ Clients talk only to the API gateway. Services find each other through Eureka, c
                                      └─▶ product ◀─┘ (prices)
 
  Kafka:  product   ── product-events ───────────▶ inventory
-         order     ── orderPlacedTopic ─────────▶ inventory
+         order     ── order-events ─────────────▶ inventory
          inventory ── stock-reservation-result ─▶ order
 
  eureka-server :8761  (service registry)
@@ -34,20 +34,26 @@ Clients talk only to the API gateway. Services find each other through Eureka, c
 | api-gateway | 8080 | – | Single entry point and routing |
 | auth-service | 8081 | `ecommerce_auth_db` | Register, login, issue JWT |
 | product-service | 8082 | `ecommerce_product_db` | Product catalogue (name, description, price); publishes `product-events` |
-| inventory-service | 8083 | `ecommerce_inventory_db` | Stock per SKU (single source of truth); consumes `product-events`, `orderPlacedTopic`; publishes `stock-reservation-result` |
-| order-service | 8084 | `ecommerce_order_db` | Places orders (saga); publishes `orderPlacedTopic`; consumes `stock-reservation-result` |
+| inventory-service | 8083 | `ecommerce_inventory_db` | Stock per SKU (single source of truth); consumes `product-events`, `order-events`; publishes `stock-reservation-result` |
+| order-service | 8084 | `ecommerce_order_db` | Places and cancels orders (saga); publishes `order-events`; consumes `stock-reservation-result` |
 | cart-service | 8085 | `ecommerce_cart_db` | Shopping cart; validates products |
 
 ### Order flow (saga)
 
 1. `POST /api/order`: order-service fetches prices from product-service and pre-checks quantities with inventory-service (fast 400/409 for the client). Then it stores the order as **`PENDING`** and returns 201.
-2. After the commit, it publishes `OrderPlaced {orderNumber, items}` to `orderPlacedTopic`.
+2. In the same transaction it queues `OrderPlaced {orderNumber, items}` for `order-events` (transactional outbox, see below).
 3. inventory-service locks the SKU rows (`SELECT … FOR UPDATE`, in SKU order) and deducts stock for **every line or none**. It records the outcome per order number, so a redelivered event is never applied twice. Then it replies `StockReserved` or `StockRejected {reason}` on `stock-reservation-result`.
 4. order-service moves the order to **`CONFIRMED`** or **`CANCELLED`** (only from `PENDING`, so duplicate replies are harmless). Clients poll `GET /api/order/{orderNumber}`.
 
 The pre-check is only advisory. The reservation in step 3 is what prevents overselling: of several concurrent orders for the last unit, exactly one is confirmed.
 
-Kafka events are sent only after the database transaction commits (`@TransactionalEventListener`), so no service hears about rolled-back data. All messages are keyed: product events by SKU, order messages by order number. That keeps the events for one entity in order.
+**Cancellation.** `POST /api/order/{orderNumber}/cancel` lets the owner cancel a `PENDING` or `CONFIRMED` order. order-service locks the order row (as the saga reply does, so the two cannot overwrite each other), marks it `CANCELLED` ("Cancelled by customer") and queues `OrderCancelled {orderNumber, items}` on `order-events`. Placement and cancellation share that topic and key, so inventory-service always handles them in that order. It puts back the reserved stock and marks the reservation `RELEASED`, so a redelivered cancellation changes nothing. For a reservation that was rejected, there is nothing to put back. A stock reply that arrives after the cancellation finds the order no longer `PENDING` and is ignored.
+
+### Events: transactional outbox
+
+product-service, order-service and inventory-service never call Kafka from a business transaction. They write the message to an `outbox_event` table **in the same transaction** as the change it announces, so the message exists if and only if the change committed. A relay in each service (`OutboxRelay`, every 250 ms by default, `OUTBOX_POLL_INTERVAL_MS`) sends the rows in id order and deletes each one once Kafka has acknowledged it. If Kafka is down, nothing is lost: orders are still accepted, stay `PENDING`, and are confirmed once Kafka is back. A failed send stops the batch, so later messages for the same key never overtake it.
+
+Delivery is at least once (a crash between the send and the delete sends a message again), and every consumer is idempotent. All messages are keyed, product events by SKU and order messages by order number, which keeps the events for one entity in order. The wire format is a JSON body plus a logical type id (`orderPlaced`, `stockReserved`, ...) in the `__TypeId__` header, which each consumer maps to its own class.
 
 ## Quick start (Docker)
 
@@ -184,6 +190,7 @@ Auth column: 🌐 public · 🔑 any logged-in user · 👑 ADMIN
 | POST | `/api/order` | 🔑 | Place order `{orderLineItemsDtoList:[{skuCode, quantity}]}` → 201 `{orderNumber, status: PENDING, totalAmount, items…}`. 400 unknown SKU, 409 insufficient stock |
 | GET | `/api/order` | 🔑 | *My* orders, newest first |
 | GET | `/api/order/{orderNumber}` | 🔑 | One of *my* orders: `status` is `PENDING`, `CONFIRMED` or `CANCELLED` (+ `statusReason`) |
+| POST | `/api/order/{orderNumber}/cancel` | 🔑 | Cancel one of *my* `PENDING` or `CONFIRMED` orders → 200 with status `CANCELLED`; the reserved stock goes back to inventory. 404 someone else's order, 409 already cancelled |
 
 **Errors** use [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details (`application/problem+json`): `{type, title, status, detail, instance}`. Validation failures add `errors: {field: message}`. The gateway answers in the same format for the errors it produces itself (401/403, a path with no route, a service with no running instance or a refused connection → 503, its response timeout → 504), with a fixed `detail` text that never names internal hosts or services. Status codes: 400 invalid input · 401/403 at the gateway · 404 not found · 409 conflict (duplicate, out of stock) · 503 a downstream service is unavailable (failed, timed out, or its circuit breaker is open) · 504 the gateway's 10 s response timeout · 500 unexpected (no stack traces). Prices are `BigDecimal` (2 decimals) end to end.
 
@@ -215,13 +222,12 @@ curl -H "$A" "$G/api/inventory/SKU-PHONE"                       # stock reduced 
 These are being addressed. See [PLAN.md](PLAN.md):
 
 - Outside Docker, the services are reachable directly on their ports and trust the identity headers. Run them that way only for local development.
-- No transactional outbox: if Kafka is down right after a commit, that event is lost (e.g. an order stays `PENDING`). Cancelling a confirmed order (releasing stock) is not implemented.
 
 ## Database schema
 
 Each service owns its schema as [Flyway](https://documentation.red-gate.com/fd) migrations in `src/main/resources/db/migration` (`V1__create_schema.sql`, `V2__...`). They run on startup. Hibernate only validates (`ddl-auto: validate`): a service whose entities don't match its tables refuses to start.
 
-- **Changing the schema:** add a new file with the next version (e.g. `V3__add_order_notes.sql`) next to the entity change. Never edit a migration that has been released: Flyway checks their checksums and stops on a change.
+- **Changing the schema:** add a new file with the next version (e.g. `V4__add_order_notes.sql` in order-service) next to the entity change. Never edit a migration that has been released: Flyway checks their checksums and stops on a change.
 - **Databases from before Flyway** (created by Hibernate's `ddl-auto: update`) have the tables but no history. They are recorded as version 1 on first start and get only the later migrations (`baseline-on-migrate`). No need to drop them.
 
 ## Tech stack

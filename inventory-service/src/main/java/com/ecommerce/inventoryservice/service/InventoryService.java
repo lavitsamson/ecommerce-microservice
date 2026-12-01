@@ -1,17 +1,19 @@
 package com.ecommerce.inventoryservice.service;
 
 import com.ecommerce.inventoryservice.dto.InventoryResponse;
+import com.ecommerce.inventoryservice.event.OrderCancelledEvent;
 import com.ecommerce.inventoryservice.event.OrderPlacedEvent;
 import com.ecommerce.inventoryservice.event.StockRejectedEvent;
 import com.ecommerce.inventoryservice.event.StockReservedEvent;
 import com.ecommerce.inventoryservice.exception.NotFoundException;
+import com.ecommerce.inventoryservice.kafka.KafkaTopics;
 import com.ecommerce.inventoryservice.model.Inventory;
 import com.ecommerce.inventoryservice.model.StockReservation;
+import com.ecommerce.inventoryservice.outbox.Outbox;
 import com.ecommerce.inventoryservice.repository.InventoryRepository;
 import com.ecommerce.inventoryservice.repository.StockReservationRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -25,9 +27,11 @@ import java.util.TreeMap;
 @Slf4j
 public class InventoryService {
 
+    static final String ORDER_CANCELLED = "Order cancelled";
+
     private final InventoryRepository repository;
     private final StockReservationRepository reservationRepository;
-    private final ApplicationEventPublisher events;
+    private final Outbox outbox;
 
     @Transactional(readOnly = true)
     public InventoryResponse getStock(String skuCode) {
@@ -88,7 +92,7 @@ public class InventoryService {
      *       both take the last unit; a check-then-update race is impossible.</li>
      *   <li>The outcome is stored per order number. A redelivered event is not applied twice;
      *       instead the stored outcome is sent again (the first reply may have been lost).</li>
-     *   <li>The reply event is sent to Kafka after this transaction commits.</li>
+     *   <li>The reply is stored in the outbox in this transaction and sent to Kafka by the relay.</li>
      * </ul>
      */
     @Transactional
@@ -151,11 +155,68 @@ public class InventoryService {
         publishResult(reservation);
     }
 
+    /**
+     * The customer cancelled the order: put back the stock its reservation deducted, once.
+     * <ul>
+     *   <li>RESERVED: every line is added back (rows locked as in {@link #reserve}) and the
+     *       reservation becomes RELEASED, so a redelivered cancellation changes nothing.</li>
+     *   <li>REJECTED or RELEASED: nothing was deducted, or it was already put back.</li>
+     *   <li>No reservation yet: cannot happen in order (placement and cancellation share a
+     *       partition), but if it does, a REJECTED reservation is recorded so that a late
+     *       order-placed event does not deduct stock for a cancelled order.</li>
+     * </ul>
+     * A SKU whose product was deleted meanwhile has no row any more and is skipped.
+     */
+    @Transactional
+    public void release(OrderCancelledEvent event) {
+        String orderNumber = event.orderNumber();
+        StockReservation reservation = reservationRepository.lockByOrderNumber(orderNumber).orElse(null);
+        if (reservation == null) {
+            reservationRepository.save(StockReservation.builder()
+                    .orderNumber(orderNumber)
+                    .status(StockReservation.Status.REJECTED)
+                    .reason(ORDER_CANCELLED)
+                    .createdAt(Instant.now())
+                    .build());
+            log.warn("Order {} cancelled before its stock was reserved", orderNumber);
+            return;
+        }
+        if (reservation.getStatus() != StockReservation.Status.RESERVED) {
+            log.info("Order {} cancelled, reservation {}: nothing to put back", orderNumber, reservation.getStatus());
+            return;
+        }
+
+        Map<String, Integer> quantities = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        if (event.items() != null) {
+            event.items().stream()
+                    .filter(item -> item.skuCode() != null && item.quantity() != null && item.quantity() > 0)
+                    .forEach(item -> quantities.merge(item.skuCode(), item.quantity(), Integer::sum));
+        }
+        Map<String, Inventory> locked = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        if (!quantities.isEmpty()) {
+            repository.lockBySkuCodes(quantities.keySet()).forEach(row -> locked.putIfAbsent(row.getSkuCode(), row));
+        }
+        quantities.forEach((sku, qty) -> {
+            Inventory row = locked.get(sku);
+            if (row == null) {
+                log.warn("Order {} cancelled: no inventory for {} any more, {} unit(s) not put back", orderNumber, sku, qty);
+            } else {
+                row.setQuantity(row.getQuantity() + qty);
+            }
+        });
+        reservation.setStatus(StockReservation.Status.RELEASED);
+        log.info("Order {}: RELEASED {}", orderNumber, quantities);
+    }
+
+    /** A released reservation was a successful one: a redelivered order-placed gets the same reply. */
     private void publishResult(StockReservation reservation) {
-        if (reservation.getStatus() == StockReservation.Status.RESERVED) {
-            events.publishEvent(new StockReservedEvent(reservation.getOrderNumber()));
+        String orderNumber = reservation.getOrderNumber();
+        if (reservation.getStatus() == StockReservation.Status.REJECTED) {
+            outbox.add(KafkaTopics.STOCK_RESERVATION_RESULT, orderNumber, StockRejectedEvent.TYPE,
+                    new StockRejectedEvent(orderNumber, reservation.getReason()));
         } else {
-            events.publishEvent(new StockRejectedEvent(reservation.getOrderNumber(), reservation.getReason()));
+            outbox.add(KafkaTopics.STOCK_RESERVATION_RESULT, orderNumber, StockReservedEvent.TYPE,
+                    new StockReservedEvent(orderNumber));
         }
     }
 }

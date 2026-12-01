@@ -1,24 +1,26 @@
 package com.ecommerce.inventoryservice.service;
 
 import com.ecommerce.inventoryservice.dto.InventoryResponse;
+import com.ecommerce.inventoryservice.event.OrderCancelledEvent;
 import com.ecommerce.inventoryservice.event.OrderPlacedEvent;
 import com.ecommerce.inventoryservice.event.StockRejectedEvent;
 import com.ecommerce.inventoryservice.event.StockReservedEvent;
 import com.ecommerce.inventoryservice.exception.NotFoundException;
 import com.ecommerce.inventoryservice.model.Inventory;
 import com.ecommerce.inventoryservice.model.StockReservation;
+import com.ecommerce.inventoryservice.outbox.Outbox;
 import com.ecommerce.inventoryservice.repository.InventoryRepository;
 import com.ecommerce.inventoryservice.repository.StockReservationRepository;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.context.ApplicationEventPublisher;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -43,7 +45,7 @@ class InventoryServiceTest {
     @Mock
     private StockReservationRepository reservationRepository;
     @Mock
-    private ApplicationEventPublisher events;
+    private Outbox outbox;
     @InjectMocks
     private InventoryService service;
 
@@ -57,6 +59,12 @@ class InventoryServiceTest {
 
     private static OrderPlacedEvent.Item line(String sku, Integer qty) {
         return new OrderPlacedEvent.Item(sku, qty);
+    }
+
+    private StockReservation savedReservation() {
+        ArgumentCaptor<StockReservation> captor = ArgumentCaptor.forClass(StockReservation.class);
+        verify(reservationRepository).save(captor.capture());
+        return captor.getValue();
     }
 
     @Nested
@@ -160,12 +168,6 @@ class InventoryServiceTest {
     @Nested
     class Reserve {
 
-        private StockReservation savedReservation() {
-            ArgumentCaptor<StockReservation> captor = ArgumentCaptor.forClass(StockReservation.class);
-            verify(reservationRepository).save(captor.capture());
-            return captor.getValue();
-        }
-
         private void noStoredOutcome(String orderNumber) {
             when(reservationRepository.findByOrderNumber(orderNumber)).thenReturn(Optional.empty());
             when(reservationRepository.save(any(StockReservation.class))).thenAnswer(inv -> inv.getArgument(0));
@@ -186,7 +188,7 @@ class InventoryServiceTest {
             assertThat(r.getStatus()).isEqualTo(StockReservation.Status.RESERVED);
             assertThat(r.getReason()).isNull();
             assertThat(r.getOrderNumber()).isEqualTo("o-1");
-            verify(events).publishEvent(new StockReservedEvent("o-1"));
+            verify(outbox).add("stock-reservation-result", "o-1", "stockReserved", new StockReservedEvent("o-1"));
         }
 
         @Test
@@ -200,7 +202,7 @@ class InventoryServiceTest {
 
             assertThat(a.getQuantity()).isEqualTo(5);
             assertThat(savedReservation().getStatus()).isEqualTo(StockReservation.Status.REJECTED);
-            verify(events).publishEvent(new StockRejectedEvent("o-1", "Insufficient stock for A"));
+            verify(outbox).add("stock-reservation-result", "o-1", "stockRejected", new StockRejectedEvent("o-1", "Insufficient stock for A"));
         }
 
         @Test
@@ -225,7 +227,7 @@ class InventoryServiceTest {
             service.reserve(order("o-1", line("sku-1", 2)));
 
             assertThat(row.getQuantity()).isEqualTo(3);
-            verify(events).publishEvent(new StockReservedEvent("o-1"));
+            verify(outbox).add("stock-reservation-result", "o-1", "stockReserved", new StockReservedEvent("o-1"));
         }
 
         @Test
@@ -265,7 +267,7 @@ class InventoryServiceTest {
             service.reserve(order("o-1", line("A", 1), line("GHOST", 1)));
 
             assertThat(savedReservation().getReason()).isEqualTo("Unknown SKU GHOST");
-            verify(events).publishEvent(new StockRejectedEvent("o-1", "Unknown SKU GHOST"));
+            verify(outbox).add("stock-reservation-result", "o-1", "stockRejected", new StockRejectedEvent("o-1", "Unknown SKU GHOST"));
         }
 
         @Test
@@ -307,7 +309,7 @@ class InventoryServiceTest {
 
             verify(repository, never()).lockBySkuCodes(anyCollection());
             verify(reservationRepository, never()).save(any());
-            verify(events).publishEvent(new StockReservedEvent("o-1"));
+            verify(outbox).add("stock-reservation-result", "o-1", "stockReserved", new StockReservedEvent("o-1"));
         }
 
         @Test
@@ -318,7 +320,94 @@ class InventoryServiceTest {
 
             service.reserve(order("o-1", line("A", 1)));
 
-            verify(events).publishEvent(new StockRejectedEvent("o-1", "Insufficient stock for A"));
+            verify(outbox).add("stock-reservation-result", "o-1", "stockRejected", new StockRejectedEvent("o-1", "Insufficient stock for A"));
+        }
+    }
+
+    @Nested
+    class Release {
+
+        private StockReservation reservation(StockReservation.Status status) {
+            StockReservation reservation = StockReservation.builder()
+                    .orderNumber("o-1").status(status).createdAt(Instant.now()).build();
+            when(reservationRepository.lockByOrderNumber("o-1")).thenReturn(Optional.of(reservation));
+            return reservation;
+        }
+
+        private OrderCancelledEvent cancelled(OrderPlacedEvent.Item... items) {
+            return new OrderCancelledEvent("o-1", Arrays.asList(items));
+        }
+
+        @Test
+        void reservedStockIsPutBackOnceAndTheReservationReleased() {
+            StockReservation reservation = reservation(StockReservation.Status.RESERVED);
+            Inventory a = row("A", 3);
+            Inventory b = row("B", 0);
+            when(repository.lockBySkuCodes(anyCollection())).thenReturn(List.of(a, b));
+
+            service.release(cancelled(line("A", 2), line("B", 1)));
+
+            assertThat(a.getQuantity()).isEqualTo(5);
+            assertThat(b.getQuantity()).isEqualTo(1);
+            assertThat(reservation.getStatus()).isEqualTo(StockReservation.Status.RELEASED);
+            verify(outbox, never()).add(any(), any(), any(), any());
+        }
+
+        @Test
+        void linesForOneSkuInAnyCaseAreSummed() {
+            reservation(StockReservation.Status.RESERVED);
+            Inventory a = row("SKU-1", 0);
+            when(repository.lockBySkuCodes(anyCollection())).thenReturn(List.of(a));
+
+            service.release(cancelled(line("SKU-1", 2), line("sku-1", 1)));
+
+            assertThat(a.getQuantity()).isEqualTo(3);
+        }
+
+        @Test
+        void aSkuWithoutARowAnyMoreIsSkipped() {
+            StockReservation reservation = reservation(StockReservation.Status.RESERVED);
+            Inventory a = row("A", 1);
+            when(repository.lockBySkuCodes(anyCollection())).thenReturn(List.of(a));
+
+            service.release(cancelled(line("A", 1), line("DELETED", 4)));
+
+            assertThat(a.getQuantity()).isEqualTo(2);
+            assertThat(reservation.getStatus()).isEqualTo(StockReservation.Status.RELEASED);
+        }
+
+        @ParameterizedTest
+        @EnumSource(value = StockReservation.Status.class, names = {"REJECTED", "RELEASED"})
+        void nothingIsPutBackWhenNothingIsHeld(StockReservation.Status status) {
+            StockReservation reservation = reservation(status);
+
+            service.release(cancelled(line("A", 1)));
+
+            verify(repository, never()).lockBySkuCodes(anyCollection());
+            assertThat(reservation.getStatus()).isEqualTo(status);
+        }
+
+        @Test
+        void cancellationBeforeTheReservationBlocksALateOrderPlaced() {
+            when(reservationRepository.lockByOrderNumber("o-1")).thenReturn(Optional.empty());
+
+            service.release(cancelled(line("A", 1)));
+
+            StockReservation saved = savedReservation();
+            assertThat(saved.getStatus()).isEqualTo(StockReservation.Status.REJECTED);
+            assertThat(saved.getReason()).isEqualTo("Order cancelled");
+            verify(repository, never()).lockBySkuCodes(anyCollection());
+        }
+
+        @Test
+        void aRedeliveredOrderPlacedAfterTheReleaseGetsTheReservedReplyAgain() {
+            when(reservationRepository.findByOrderNumber("o-1")).thenReturn(Optional.of(StockReservation.builder()
+                    .orderNumber("o-1").status(StockReservation.Status.RELEASED).createdAt(Instant.now()).build()));
+
+            service.reserve(order("o-1", line("A", 1)));
+
+            verify(repository, never()).lockBySkuCodes(anyCollection());
+            verify(outbox).add("stock-reservation-result", "o-1", "stockReserved", new StockReservedEvent("o-1"));
         }
     }
 }

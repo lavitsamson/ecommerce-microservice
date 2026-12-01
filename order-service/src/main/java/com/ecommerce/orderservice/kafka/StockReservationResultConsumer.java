@@ -1,5 +1,6 @@
 package com.ecommerce.orderservice.kafka;
 
+import com.ecommerce.orderservice.config.KafkaTopicConfig;
 import com.ecommerce.orderservice.event.StockRejectedEvent;
 import com.ecommerce.orderservice.event.StockReservedEvent;
 import com.ecommerce.orderservice.service.OrderService;
@@ -11,7 +12,7 @@ import org.springframework.stereotype.Component;
 /** Final saga step: inventory's reply moves the order out of PENDING. */
 @Component
 @RequiredArgsConstructor
-@KafkaListener(topics = OrderProducer.STOCK_RESERVATION_RESULT_TOPIC, groupId = "order-group")
+@KafkaListener(topics = KafkaTopicConfig.STOCK_RESERVATION_RESULT_TOPIC, groupId = "order-group")
 public class StockReservationResultConsumer {
 
     private final OrderService orderService;

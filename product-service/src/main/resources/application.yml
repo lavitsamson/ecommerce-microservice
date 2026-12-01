@@ -25,13 +25,19 @@ spring:
     open-in-view: false
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    # Only the outbox relay produces: it sends the stored JSON as is, with a logical type id
+    # (productCreated, productDeleted) in the __TypeId__ header instead of this service's class
+    # name, so consumers can map it to their own event class.
     producer:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
-      value-serializer: org.springframework.kafka.support.serializer.JacksonJsonSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
       properties:
-        # Send a logical type id instead of this service's class name, so consumers
-        # can map it to their own event class.
-        "[spring.json.type.mapping]": productCreated:product_service.event.ProductCreatedEvent,productDeleted:product_service.event.ProductDeletedEvent
+        # Give up quickly when Kafka is unreachable; the message stays in the outbox for the next run.
+        "[max.block.ms]": 5000
+
+# How often the relay looks for unsent outbox messages.
+outbox:
+  poll-interval-ms: ${OUTBOX_POLL_INTERVAL_MS:250}
 
 eureka:
   client:
