@@ -1,5 +1,8 @@
 package com.ecommerce.orderservice.outbox;
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.micrometer.tracing.Tracer;
+import io.micrometer.tracing.propagation.Propagator;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -8,6 +11,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.SimpleTransactionStatus;
@@ -21,6 +25,7 @@ import java.util.stream.LongStream;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -36,12 +41,15 @@ class OutboxRelayTest {
     @Mock
     private PlatformTransactionManager transactionManager;
 
+    private final SimpleMeterRegistry meters = new SimpleMeterRegistry();
     private OutboxRelay relay;
 
     @BeforeEach
     void setUp() {
-        when(transactionManager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
-        relay = new OutboxRelay(repository, kafkaTemplate, transactionManager);
+        lenient().when(transactionManager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
+        StaticListableBeanFactory noTracing = new StaticListableBeanFactory(); // tracing off: no-op spans
+        relay = new OutboxRelay(repository, kafkaTemplate, transactionManager,
+                noTracing.getBeanProvider(Tracer.class), noTracing.getBeanProvider(Propagator.class), meters);
     }
 
     private static OutboxEvent event(long id) {
@@ -96,6 +104,7 @@ class OutboxRelayTest {
         verify(repository, never()).delete(third);
         verify(kafkaTemplate, times(2)).send(any(ProducerRecord.class)); // the third was not tried
         verify(repository, times(1)).findTop100ByOrderByIdAsc(); // no retry loop within one run
+        assertThat(meters.get("outbox.send.failures").counter().count()).isEqualTo(1);
     }
 
     @Test
@@ -117,5 +126,12 @@ class OutboxRelayTest {
         relay.relay();
 
         verify(kafkaTemplate, never()).send(any(ProducerRecord.class));
+    }
+
+    @Test
+    void pendingGaugeCountsTheOutbox() {
+        when(repository.count()).thenReturn(7L);
+
+        assertThat(meters.get("outbox.pending").gauge().value()).isEqualTo(7.0);
     }
 }

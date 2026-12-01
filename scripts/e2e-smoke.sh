@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # End-to-end smoke test through the API gateway: catalogue, inventory, cart, the order saga
-# (including a concurrent oversell attempt), order cancellation, error responses and access control.
+# (including a concurrent oversell attempt), order cancellation, error responses, access control,
+# and tracing (one trace per request in Zipkin, across services and Kafka).
 #
-# Usage:   scripts/e2e-smoke.sh [gateway-url]          (default http://localhost:8080)
+# Usage:   scripts/e2e-smoke.sh [gateway-url] [zipkin-url]
+#          (defaults http://localhost:8080 and http://localhost:9411)
 # Needs:   curl, python3 (or python), and the admin account from ADMIN_EMAIL / ADMIN_PASSWORD
 #          (taken from the environment, else from ./.env).
 # Safe to re-run against the same databases: every run uses its own SKUs and users.
 set -uo pipefail
 
 G="${1:-http://localhost:8080}"
+Z="${2:-http://localhost:9411}"
 J='Content-Type: application/json'
 # First interpreter that really runs (on Windows "python3" can be a Microsoft Store stub).
 PY=""
@@ -26,8 +29,9 @@ pass=0; fail=0
 check() { # name expected actual
   if [ "$2" == "$3" ]; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1: expected '$2', got '$3'"; fail=$((fail+1)); fi
 }
-code() { curl -s -o "$TMP/body" -w '%{http_code}' "$@"; }
+code() { curl -s -D "$TMP/headers" -o "$TMP/body" -w '%{http_code}' "$@"; }
 body() { cat "$TMP/body"; }
+header() { grep -i "^$1:" "$TMP/headers" | head -1 | cut -d' ' -f2 | tr -d ''; }
 json() { "$PY" -c "import sys,json; d=json.load(sys.stdin); print($1)"; }
 login() { curl -s -H "$J" -d "{\"email\":\"$1\",\"password\":\"$2\"}" "$G/api/users/login" | json 'd["token"]'; }
 
@@ -93,7 +97,9 @@ check "lowercase SKU joins the product's line" "[('$PHONE', 3), ('$CASE', 1)]" "
 echo "--- order saga"
 check "place order -> 201" 201 "$(code -H "$C" -H "$J" -d "{\"orderLineItemsDtoList\":[{\"skuCode\":\"$PHONE\",\"quantity\":1},{\"skuCode\":\"$PHONE_LC\",\"quantity\":1}]}" "$G/api/order")"
 ORDER=$(body | json 'd["orderNumber"]')
+TRACE=$(header X-Trace-Id)
 check "  starts PENDING" PENDING "$(body | json 'd["status"]')"
+check "  response names its trace (X-Trace-Id)" 32 "${#TRACE}"
 check "  duplicate lines merged (any case)" "[('$PHONE', 2)]" "$(body | json '[(i["skuCode"],i["quantity"]) for i in d["items"]]')"
 check "  total from server price (BigDecimal)" 1 "$(body | grep -c '"totalAmount":900.00')"
 sleep 3
@@ -130,6 +136,12 @@ check "delete product -> 204" 204 "$(code -X DELETE -H "$A" "$G/api/products/$TE
 sleep 3
 check "inventory row removed" 404 "$(code -H "$C" "$G/api/inventory/$TEMP")"
 check "delete again -> 404" 404 "$(code -X DELETE -H "$A" "$G/api/products/$TEMP_ID")"
+
+echo "--- observability"
+check "gateway metrics not public -> 404" 404 "$(code "$G/actuator/prometheus")"
+ZTRACE=$(curl -s "$Z/api/v2/trace/$TRACE")
+check "order trace covers gateway and services" "api-gateway inventory-service order-service product-service"   "$(echo "$ZTRACE" | json "' '.join(sorted({s['localEndpoint']['serviceName'] for s in d}))")"
+check "  and both Kafka hops (via the outbox)" "inventory-service order-service"   "$(echo "$ZTRACE" | json "' '.join(sorted({s['localEndpoint']['serviceName'] for s in d if s.get('kind') == 'CONSUMER'}))")"
 
 echo "--- auth"
 check "duplicate email -> 409" 409 "$(code -H "$J" -d "{\"name\":\"a\",\"email\":\"alice$RUN@example.com\",\"password\":\"Password123\"}" "$G/api/users/register")"

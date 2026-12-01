@@ -18,12 +18,14 @@ import com.ecommerce.orderservice.model.OrderLineItems;
 import com.ecommerce.orderservice.model.OrderStatus;
 import com.ecommerce.orderservice.outbox.Outbox;
 import com.ecommerce.orderservice.repository.OrderRepository;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
@@ -57,6 +59,8 @@ class OrderServiceTest {
     private ProductServiceClient productServiceClient;
     @Mock
     private Outbox outbox;
+    @Spy
+    private SimpleMeterRegistry meters = new SimpleMeterRegistry();
     @InjectMocks
     private OrderService orderService;
 
@@ -101,6 +105,7 @@ class OrderServiceTest {
             verify(outbox).add("order-events", response.orderNumber(), "orderPlaced",
                     new OrderPlacedEvent(response.orderNumber(), List.of(
                             new OrderPlacedEvent.Item("A", 3), new OrderPlacedEvent.Item("B", 1))));
+            assertThat(meters.get("orders").tag("event", "placed").counter().count()).isEqualTo(1);
         }
 
         @Test
@@ -221,6 +226,7 @@ class OrderServiceTest {
 
             assertThat(order.getStatus()).isEqualTo(OrderStatus.CONFIRMED);
             assertThat(order.getStatusReason()).isNull();
+            assertThat(meters.get("orders").tag("event", "confirmed").counter().count()).isEqualTo(1);
         }
 
         @Test
@@ -244,6 +250,7 @@ class OrderServiceTest {
 
             assertThat(order.getStatus()).isEqualTo(OrderStatus.CONFIRMED);
             assertThat(order.getStatusReason()).isNull();
+            assertThat(meters.find("orders").tag("event", "rejected").counter()).isNull(); // not counted
         }
 
         @Test
@@ -276,6 +283,7 @@ class OrderServiceTest {
             assertThat(response.statusReason()).isEqualTo("Cancelled by customer");
             verify(outbox).add("order-events", "o-1", "orderCancelled", new OrderCancelledEvent("o-1", List.of(
                     new OrderPlacedEvent.Item("A", 2), new OrderPlacedEvent.Item("B", 1))));
+            assertThat(meters.get("orders").tag("event", "cancelled").counter().count()).isEqualTo(1);
         }
 
         @Test

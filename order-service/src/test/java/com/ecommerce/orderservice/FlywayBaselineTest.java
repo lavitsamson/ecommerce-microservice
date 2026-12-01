@@ -82,7 +82,8 @@ class FlywayBaselineTest {
                 .containsExactly(
                         tuple("1", "BASELINE", true),
                         tuple("2", "SQL", true),
-                        tuple("3", "SQL", true));
+                        tuple("3", "SQL", true),
+                        tuple("4", "SQL", true));
     }
 
     @Test

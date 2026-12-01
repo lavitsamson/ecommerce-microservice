@@ -38,4 +38,11 @@ public class OutboxEvent {
 
     @Column(nullable = false)
     private Instant createdAt;
+
+    /**
+     * W3C trace context ({@code traceparent}) of the transaction that wrote the message, so the relay
+     * can send it as part of the same trace; null if there was no trace.
+     */
+    @Column(length = 64)
+    private String traceparent;
 }

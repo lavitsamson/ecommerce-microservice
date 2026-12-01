@@ -70,11 +70,11 @@ The API is then at `http://localhost:8080` (change it with `GATEWAY_PORT`). The 
 | | |
 |---|---|
 | Images | One multi-stage [`Dockerfile`](Dockerfile) for all services (`--build-arg SERVICE=<module>`). It builds with the JDK and a cached Maven repository, then runs on `eclipse-temurin:21-jre-alpine` as a non-root user, from a layered jar. The heap is 75 % of the container limit |
-| Network | Only `api-gateway` publishes a port. Everything else (services, Eureka, MySQL, Kafka) is on the `backend` network, which is `internal`: unreachable from the host and without internet access |
+| Network | Only `api-gateway` publishes a port to the network. Everything else (services, Eureka, MySQL, Kafka) is on the `backend` network, which is `internal`: unreachable from the host and without internet access. The observability UIs (Zipkin, and with `--profile monitoring` Prometheus and Grafana) are published on `127.0.0.1` only |
 | MySQL | One container, with data in the `mysql-data` volume. [An init script](docker/mysql/init/01-databases.sh) creates the five databases, each with its own user that can access only that database |
 | Kafka | Single node in KRaft mode (no ZooKeeper) |
 | Startup order | `depends_on` with health checks (`/actuator/health`): MySQL + Kafka → Eureka → services → gateway |
-| Memory | 512 MB per service (Eureka 384 MB), 1 GB each for Kafka and MySQL. About 3.2 GB in use once running |
+| Memory | 512 MB per service (Eureka 384 MB), 1 GB each for Kafka and MySQL, 384 MB for Zipkin. About 3.5 GB in use once running; the monitoring profile adds about 200 MB |
 
 ```bash
 docker compose logs -f order-service       # follow one service
@@ -83,6 +83,29 @@ docker compose down -v                     # stop and delete all data
 ```
 
 The init script only runs when the MySQL volume is first created. If you change the DB passwords later, run `docker compose down -v`.
+
+## Observability
+
+Every request gets a **trace** that follows it through the gateway, the services, their Feign calls and Kafka, including the outbox. **Metrics** for all services go to Prometheus and a Grafana dashboard.
+
+```bash
+docker compose --profile monitoring up -d --wait   # Zipkin always runs; this adds Prometheus + Grafana
+```
+
+| UI | URL | What it shows |
+|---|---|---|
+| Zipkin | http://localhost:9411 | One trace per request. Placing an order shows the gateway, order-service's calls to product- and inventory-service, the outbox relay, the Kafka message to inventory-service, its stock reservation and the reply back to order-service |
+| Grafana | http://localhost:3001 | Dashboard "E-commerce microservices": requests per second, p95 latency, 4xx/5xx, orders per minute (placed/confirmed/rejected/cancelled), outbox backlog, open circuit breakers, JVM heap. Anonymous visitors can view; `admin` / `GRAFANA_ADMIN_PASSWORD` (default `admin`) can edit |
+| Prometheus | http://localhost:9090 | Raw metrics, scraped every 15 s from each service's `/actuator/prometheus` |
+
+All three are published on `127.0.0.1` only.
+
+- **Finding a request:** every gateway response has an `X-Trace-Id` header (browsers can read it too). Search Zipkin for that id. The same id is in every log line the request caused, in every service: `[order-service] [...] [6b0eb293c5e84c0374277f0f23943014-6eafe7eb9a0868b2]`, so `docker compose logs | grep <trace-id>` shows the whole story.
+- **Across Kafka and the outbox:** each outbox row stores the W3C `traceparent` of the transaction that wrote it. The relay sends the message in a span of that trace, and Kafka's observation passes the context on in the message headers. So the trace continues even when the message waited in the outbox (e.g. while Kafka was down).
+- **Left out on purpose:** Docker health checks and Prometheus scrapes (actuator), the outbox relay's polling every 250 ms, and Spring Security's per-filter spans. They would bury the useful traces.
+- **Metrics of our own:** `orders_total{event}`, `outbox_pending` and `outbox_send_failures_total` (per service), in addition to the standard HTTP, JVM, Resilience4j and Kafka metrics. Every metric has an `application` label.
+- **The gateway's actuator** (health, metrics) is on port 8090, which Compose does not publish. The public port 8080 serves only the API.
+- **Settings:** `TRACING_SAMPLING_PROBABILITY` (default `1.0`: every request is traced; lower it under real load), `TRACING_EXPORT_ENABLED=false` (trace ids in logs, nothing sent to Zipkin), `ZIPKIN_ENDPOINT`. Zipkin keeps spans in memory (the last 100,000), so they are gone after a restart.
 
 ## Prerequisites (without Docker)
 
@@ -232,4 +255,4 @@ Each service owns its schema as [Flyway](https://documentation.red-gate.com/fd) 
 
 ## Tech stack
 
-Java 21 · Spring Boot 4.2 · Spring Cloud Gateway (WebFlux) · Netflix Eureka · OpenFeign · Spring Data JPA · MySQL · Apache Kafka · Spring Security · JJWT · Lombok · Maven
+Java 21 · Spring Boot 4.2 · Spring Cloud Gateway (WebFlux) · Netflix Eureka · OpenFeign · Spring Data JPA · MySQL · Apache Kafka · Spring Security · JJWT · Micrometer (Brave tracing, Prometheus) · Zipkin · Grafana · Lombok · Maven
