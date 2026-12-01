@@ -1,8 +1,10 @@
 package com.ecommerce.orderservice.service;
 
+import com.ecommerce.orderservice.client.CartServiceClient;
 import com.ecommerce.orderservice.client.InventoryServiceClient;
 import com.ecommerce.orderservice.client.ProductServiceClient;
 import com.ecommerce.orderservice.config.KafkaTopicConfig;
+import com.ecommerce.orderservice.dto.CartResponse;
 import com.ecommerce.orderservice.dto.OrderLineItemsDto;
 import com.ecommerce.orderservice.dto.OrderRequest;
 import com.ecommerce.orderservice.dto.OrderResponse;
@@ -54,15 +56,47 @@ import java.util.UUID;
 public class OrderService {
 
     static final String CANCELLED_BY_CUSTOMER = "Cancelled by customer";
+    /** The same limit as on a request body (OrderRequest). */
+    static final int MAX_LINES = 50;
 
     private final OrderRepository orderRepository;
     private final InventoryServiceClient inventoryServiceClient;
     private final ProductServiceClient productServiceClient;
+    private final CartServiceClient cartServiceClient;
     private final Outbox outbox;
     private final MeterRegistry meters;
 
     @Transactional
     public OrderResponse placeOrder(String userId, OrderRequest orderRequest) {
+        return place(userId, orderRequest, false);
+    }
+
+    /**
+     * Orders everything in the caller's cart, exactly like {@link #placeOrder} with the cart's lines.
+     * The cart is not emptied here: the order-placed event says it came from the cart, and
+     * cart-service then removes the ordered quantities (once, even if the event is redelivered).
+     * That event is sent through the outbox, so the cart is emptied if and only if the order was
+     * stored. Items added to the cart meanwhile stay in it.
+     *
+     * @throws InvalidOrderException if the cart is empty or has more lines than an order may
+     */
+    @Transactional
+    public OrderResponse checkout(String userId) {
+        CartResponse cart = cartServiceClient.getCart();
+        List<CartResponse.Item> items = cart.items() != null ? cart.items() : List.of();
+        if (items.isEmpty()) {
+            throw new InvalidOrderException("The cart is empty");
+        }
+        if (items.size() > MAX_LINES) {
+            throw new InvalidOrderException("An order can have at most " + MAX_LINES + " products; the cart has " + items.size());
+        }
+        OrderRequest request = new OrderRequest(items.stream()
+                .map(i -> new OrderLineItemsDto(i.skuCode(), i.quantity()))
+                .toList());
+        return place(userId, request, true);
+    }
+
+    private OrderResponse place(String userId, OrderRequest orderRequest, boolean fromCart) {
         // Prices are taken from product-service, never from the client. SKUs are matched without
         // regard to case (as the databases do) and the order uses each product's own spelling.
         List<String> requestedSkus = orderRequest.getOrderLineItemsDtoList().stream()
@@ -120,7 +154,7 @@ public class OrderService {
 
         // Stored with the order, sent to Kafka by the outbox relay.
         outbox.add(KafkaTopicConfig.ORDER_EVENTS_TOPIC, order.getOrderNumber(), OrderPlacedEvent.TYPE,
-                new OrderPlacedEvent(order.getOrderNumber(), items(order)));
+                new OrderPlacedEvent(order.getOrderNumber(), items(order), userId, fromCart));
         count("placed");
 
         return OrderResponse.from(order);

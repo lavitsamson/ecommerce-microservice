@@ -1,5 +1,10 @@
 package com.ecommerce.cartservice.service;
 
+import com.ecommerce.cartservice.event.OrderPlacedEvent;
+import com.ecommerce.cartservice.model.CartCheckout;
+import com.ecommerce.cartservice.repository.CartCheckoutRepository;
+import lombok.extern.slf4j.Slf4j;
+import java.time.Instant;
 import com.ecommerce.cartservice.client.ProductServiceClient;
 import com.ecommerce.cartservice.dto.AddItemsRequest;
 import com.ecommerce.cartservice.dto.CartResponse;
@@ -20,6 +25,7 @@ import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class CartService {
 
     /** Same per-line limit as order-service. */
@@ -36,6 +42,7 @@ public class CartService {
     public static final int MAX_ITEMS_PER_REQUEST = 50;
 
     private final CartRepository cartRepository;
+    private final CartCheckoutRepository checkoutRepository;
     private final ProductServiceClient productServiceClient;
 
     /** Adds the SKU, or increases its quantity if it is already in the cart. */
@@ -71,7 +78,7 @@ public class CartService {
 
     /** The SKUs exist and are in the product's spelling. Checks every quantity before changing anything. */
     private CartResponse add(String userId, Map<String, Integer> requested) {
-        Cart cart = cartRepository.findByUserId(userId)
+        Cart cart = cartRepository.lockByUserId(userId)
                 .orElseGet(() -> cartRepository.save(Cart.builder().userId(userId).build()));
 
         Map<String, CartItem> lines = cart.getItems().stream()
@@ -111,6 +118,44 @@ public class CartService {
         return cartRepository.findByUserId(userId)
                 .map(CartResponse::from)
                 .orElseGet(() -> CartResponse.empty(userId));
+    }
+
+    /**
+     * After a checkout: removes the ordered quantities from the user's cart, once per order.
+     * <ul>
+     *   <li>Each line loses the quantity that was ordered and disappears when nothing is left, so
+     *       items added after the checkout stay in the cart.</li>
+     *   <li>The order number is recorded; a redelivered event changes nothing.</li>
+     *   <li>SKUs match without regard to case, like everywhere else.</li>
+     * </ul>
+     */
+    @Transactional
+    public void removeOrderedItems(OrderPlacedEvent order) {
+        if (checkoutRepository.existsByOrderNumber(order.orderNumber())) {
+            log.info("Order {} already removed from the cart, ignoring the duplicate", order.orderNumber());
+            return;
+        }
+        cartRepository.lockByUserId(order.userId()).ifPresent(cart -> {
+            Map<String, Integer> ordered = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+            if (order.items() != null) {
+                order.items().stream()
+                        .filter(i -> i.skuCode() != null && i.quantity() != null && i.quantity() > 0)
+                        .forEach(i -> ordered.merge(i.skuCode(), i.quantity(), Integer::sum));
+            }
+            cart.getItems().removeIf(line -> {
+                Integer quantity = ordered.get(line.getSkuCode());
+                if (quantity == null) {
+                    return false;
+                }
+                line.setQuantity(line.getQuantity() - quantity);
+                return line.getQuantity() <= 0;
+            });
+        });
+        checkoutRepository.save(CartCheckout.builder()
+                .orderNumber(order.orderNumber())
+                .userId(order.userId())
+                .processedAt(Instant.now())
+                .build());
     }
 
     /** Idempotent: removing a SKU that is not in the cart is not an error. Any spelling matches. */

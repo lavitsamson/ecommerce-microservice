@@ -22,7 +22,7 @@ Clients talk only to the API gateway. Services find each other through Eureka, c
                                      └─▶ product ◀─┘ (prices)
 
  Kafka:  product   ── product-events ───────────▶ inventory
-         order     ── order-events ─────────────▶ inventory
+         order     ── order-events ─────────────▶ inventory, cart (after a checkout)
          inventory ── stock-reservation-result ─▶ order
 
  eureka-server :8761  (service registry)
@@ -36,16 +36,18 @@ Clients talk only to the API gateway. Services find each other through Eureka, c
 | product-service | 8082 | `ecommerce_product_db` | Product catalogue (name, description, price); publishes `product-events` |
 | inventory-service | 8083 | `ecommerce_inventory_db` | Stock per SKU (single source of truth); consumes `product-events`, `order-events`; publishes `stock-reservation-result` |
 | order-service | 8084 | `ecommerce_order_db` | Places and cancels orders (saga); publishes `order-events`; consumes `stock-reservation-result` |
-| cart-service | 8085 | `ecommerce_cart_db` | Shopping cart; validates products |
+| cart-service | 8085 | `ecommerce_cart_db` | Shopping cart; validates products; consumes `order-events` (empties the cart after a checkout) |
 
 ### Order flow (saga)
 
 1. `POST /api/order`: order-service fetches prices from product-service and pre-checks quantities with inventory-service (fast 400/409 for the client). Then it stores the order as **`PENDING`** and returns 201.
-2. In the same transaction it queues `OrderPlaced {orderNumber, items}` for `order-events` (transactional outbox, see below).
+2. In the same transaction it queues `OrderPlaced {orderNumber, items, userId, fromCart}` for `order-events` (transactional outbox, see below).
 3. inventory-service locks the SKU rows (`SELECT … FOR UPDATE`, in SKU order) and deducts stock for **every line or none**. It records the outcome per order number, so a redelivered event is never applied twice. Then it replies `StockReserved` or `StockRejected {reason}` on `stock-reservation-result`.
 4. order-service moves the order to **`CONFIRMED`** or **`CANCELLED`** (only from `PENDING`, so duplicate replies are harmless). Clients poll `GET /api/order/{orderNumber}`.
 
 The pre-check is only advisory. The reservation in step 3 is what prevents overselling: of several concurrent orders for the last unit, exactly one is confirmed.
+
+**Checkout.** `POST /api/order/checkout` orders everything in the caller's cart. order-service reads the cart from cart-service, passing on the user's token (so it is always the caller's own cart), and places the order exactly as above. It does not empty the cart itself. Its `OrderPlaced` event has `fromCart: true`, and cart-service, which consumes `order-events`, then removes the ordered quantities from that user's cart. Items added in the meantime stay. Each order number is recorded, so a redelivered event changes nothing. Because the event goes through the outbox, the cart is emptied if and only if the order was stored. A failed checkout (empty cart → 400, unknown product → 400, not enough stock → 409) leaves the cart as it was. The cart is emptied a moment after the 201, not within the same request.
 
 **Cancellation.** `POST /api/order/{orderNumber}/cancel` lets the owner cancel a `PENDING` or `CONFIRMED` order. order-service locks the order row (as the saga reply does, so the two cannot overwrite each other), marks it `CANCELLED` ("Cancelled by customer") and queues `OrderCancelled {orderNumber, items}` on `order-events`. Placement and cancellation share that topic and key, so inventory-service always handles them in that order. It puts back the reserved stock and marks the reservation `RELEASED`, so a redelivered cancellation changes nothing. For a reservation that was rejected, there is nothing to put back. A stock reply that arrives after the cancellation finds the order no longer `PENDING` and is ignored.
 
@@ -233,6 +235,7 @@ Auth column: 🌐 public · 🔑 any logged-in user · 👑 ADMIN
 | GET | `/api/cart` | 🔑 | *My* cart `{userId, items:[{skuCode, quantity}]}` (empty if none) |
 | DELETE | `/api/cart/remove?skuCode=` | 🔑 | Remove item → 204 (idempotent) |
 | POST | `/api/order` | 🔑 | Place order `{orderLineItemsDtoList:[{skuCode, quantity}]}` → 201 `{orderNumber, status: PENDING, totalAmount, items…}`. 400 unknown SKU, 409 insufficient stock |
+| POST | `/api/order/checkout` | 🔑 | Order everything in *my* cart → 201 like `POST /api/order`; the ordered items leave the cart a moment later. 400 empty cart (or more than 50 products), 409 insufficient stock |
 | GET | `/api/order` | 🔑 | *My* orders, newest first |
 | GET | `/api/order/{orderNumber}` | 🔑 | One of *my* orders: `status` is `PENDING`, `CONFIRMED` or `CANCELLED` (+ `statusReason`) |
 | POST | `/api/order/{orderNumber}/cancel` | 🔑 | Cancel one of *my* `PENDING` or `CONFIRMED` orders → 200 with status `CANCELLED`; the reserved stock goes back to inventory. 404 someone else's order, 409 already cancelled |

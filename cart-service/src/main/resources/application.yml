@@ -23,6 +23,22 @@ spring:
       ddl-auto: validate
     show-sql: ${SHOW_SQL:false}
     open-in-view: false
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    # Spans for every Kafka receive; the trace context travels in the message headers.
+    listener:
+      observation-enabled: true
+    consumer:
+      group-id: cart-group
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      # ErrorHandlingDeserializer stops a malformed message from blocking the partition forever.
+      value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
+      properties:
+        "[spring.json.trusted.packages]": com.ecommerce.cartservice.event
+        "[spring.deserializer.value.delegate.class]": org.springframework.kafka.support.serializer.JacksonJsonDeserializer
+        # Logical type ids sent by order-service -> local classes (both types share the topic).
+        "[spring.json.type.mapping]": orderPlaced:com.ecommerce.cartservice.event.OrderPlacedEvent,orderCancelled:com.ecommerce.cartservice.event.OrderCancelledEvent
   cloud:
     openfeign:
       # One Resilience4j circuit breaker per Feign client method (settings: ResilienceConfig).
