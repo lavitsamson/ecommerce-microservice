@@ -39,4 +39,13 @@ public class OrderController {
     public OrderResponse myOrder(@RequestHeader(USER_ID_HEADER) String userId, @PathVariable String orderNumber) {
         return orderService.getOrder(userId, orderNumber);
     }
+
+    /**
+     * Cancels a PENDING or CONFIRMED order of the current user; inventory-service then puts the
+     * reserved stock back. 404 for someone else's order, 409 if it is already cancelled.
+     */
+    @PostMapping("/{orderNumber}/cancel")
+    public OrderResponse cancel(@RequestHeader(USER_ID_HEADER) String userId, @PathVariable String orderNumber) {
+        return orderService.cancelByCustomer(userId, orderNumber);
+    }
 }

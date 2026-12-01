@@ -1,5 +1,6 @@
 package com.ecommerce.inventoryservice.kafka;
 
+import com.ecommerce.inventoryservice.event.OrderCancelledEvent;
 import com.ecommerce.inventoryservice.event.OrderPlacedEvent;
 import com.ecommerce.inventoryservice.event.ProductCreatedEvent;
 import com.ecommerce.inventoryservice.event.ProductDeletedEvent;
@@ -40,7 +41,14 @@ class ConsumersTest {
     @Test
     void orderPlacedIsReserved() {
         OrderPlacedEvent event = new OrderPlacedEvent("o-1", List.of(new OrderPlacedEvent.Item("SKU-1", 1)));
-        new OrderPlacedConsumer(inventoryService).onOrderPlaced(event);
+        new OrderEventsConsumer(inventoryService).onPlaced(event);
         verify(inventoryService).reserve(event);
+    }
+
+    @Test
+    void orderCancelledIsReleased() {
+        OrderCancelledEvent event = new OrderCancelledEvent("o-1", List.of(new OrderPlacedEvent.Item("SKU-1", 1)));
+        new OrderEventsConsumer(inventoryService).onCancelled(event);
+        verify(inventoryService).release(event);
     }
 }

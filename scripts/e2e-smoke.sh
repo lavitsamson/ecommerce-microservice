@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end smoke test through the API gateway: catalogue, inventory, cart, the order saga
-# (including a concurrent oversell attempt), error responses and access control.
+# (including a concurrent oversell attempt), order cancellation, error responses and access control.
 #
 # Usage:   scripts/e2e-smoke.sh [gateway-url]          (default http://localhost:8080)
 # Needs:   curl, python3 (or python), and the admin account from ADMIN_EMAIL / ADMIN_PASSWORD
@@ -116,6 +116,14 @@ echo "      confirmed / cancelled / pending: $RESULT"
 check "  exactly one confirmed, none pending" "1 0" "$(echo "$RESULT" | awk '{print $1, $3}')"
 check "  stock never negative" 0 "$(curl -s -H "$C" "$G/api/inventory/$CASE" | json 'd["quantity"]')"
 check "admin restock" 10 "$(curl -s -X PUT -H "$A" -H "$J" -d '{"quantity":10}' "$G/api/inventory/$CASE" | json 'd["quantity"]')"
+
+echo "--- cancellation"
+check "other user cannot cancel -> 404" 404 "$(code -X POST -H "$C2" "$G/api/order/$ORDER/cancel")"
+check "cancel confirmed order -> 200" 200 "$(code -X POST -H "$C" "$G/api/order/$ORDER/cancel")"
+check "  CANCELLED by customer" "CANCELLED: Cancelled by customer" "$(body | json 'd["status"] + ": " + d["statusReason"]')"
+check "cancel again -> 409" 409 "$(code -X POST -H "$C" "$G/api/order/$ORDER/cancel")"
+sleep 3 # order-events -> inventory
+check "  reserved stock put back, 2 -> 4" 4 "$(curl -s -H "$C" "$G/api/inventory/$PHONE" | json 'd["quantity"]')"
 
 echo "--- delete propagation"
 check "delete product -> 204" 204 "$(code -X DELETE -H "$A" "$G/api/products/$TEMP_ID")"

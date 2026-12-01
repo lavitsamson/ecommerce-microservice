@@ -40,11 +40,14 @@ spring:
         disable-thread-pool: true
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    # Only the outbox relay produces: it sends the stored JSON as is, with the logical type id
+    # (orderPlaced, orderCancelled) in the __TypeId__ header.
     producer:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
-      value-serializer: org.springframework.kafka.support.serializer.JacksonJsonSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
       properties:
-        "[spring.json.type.mapping]": orderPlaced:com.ecommerce.orderservice.event.OrderPlacedEvent
+        # Give up quickly when Kafka is unreachable; the message stays in the outbox for the next run.
+        "[max.block.ms]": 5000
     consumer:
       group-id: order-group
       auto-offset-reset: earliest
@@ -55,6 +58,10 @@ spring:
         "[spring.json.trusted.packages]": com.ecommerce.orderservice.event
         # Saga replies from inventory-service (logical type ids -> local classes).
         "[spring.json.type.mapping]": stockReserved:com.ecommerce.orderservice.event.StockReservedEvent,stockRejected:com.ecommerce.orderservice.event.StockRejectedEvent
+
+# How often the relay looks for unsent outbox messages.
+outbox:
+  poll-interval-ms: ${OUTBOX_POLL_INTERVAL_MS:250}
 
 eureka:
   client:

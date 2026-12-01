@@ -1,9 +1,9 @@
 package product_service.service;
 
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import product_service.config.KafkaTopicConfig;
 import product_service.dto.PageResponse;
 import product_service.dto.ProductPriceResponse;
 import product_service.dto.ProductRequest;
@@ -14,6 +14,7 @@ import product_service.event.ProductDeletedEvent;
 import product_service.exception.ConflictException;
 import product_service.exception.NotFoundException;
 import product_service.model.Product;
+import product_service.outbox.Outbox;
 import product_service.repository.ProductRepository;
 
 import java.util.List;
@@ -21,11 +22,11 @@ import java.util.List;
 @Service
 public class ProductService {
     private final ProductRepository repository;
-    private final ApplicationEventPublisher events;
+    private final Outbox outbox;
 
-    public ProductService(ProductRepository repository, ApplicationEventPublisher events) {
+    public ProductService(ProductRepository repository, Outbox outbox) {
         this.repository = repository;
-        this.events = events;
+        this.outbox = outbox;
     }
 
     /** One page of the catalogue. The caller chooses the order; {@code id} breaks ties (see controller). */
@@ -39,7 +40,7 @@ public class ProductService {
         return ProductResponse.from(find(id));
     }
 
-    /** Kafka events are queued here and sent by KafkaProducer after the commit. */
+    /** Kafka events are stored in the outbox with the change and sent by the outbox relay. */
     @Transactional
     public ProductResponse createProduct(ProductRequest request) {
         String skuCode = request.skuCode().trim();
@@ -56,7 +57,8 @@ public class ProductService {
                 .build());
 
         int initialStock = request.initialStock() != null ? request.initialStock() : 0;
-        events.publishEvent(new ProductCreatedEvent(saved.getSkuCode(), initialStock));
+        outbox.add(KafkaTopicConfig.PRODUCT_EVENTS_TOPIC, saved.getSkuCode(), ProductCreatedEvent.TYPE,
+                new ProductCreatedEvent(saved.getSkuCode(), initialStock));
         return ProductResponse.from(saved);
     }
 
@@ -74,7 +76,8 @@ public class ProductService {
     public void deleteProduct(Long id) {
         Product product = find(id);
         repository.delete(product);
-        events.publishEvent(new ProductDeletedEvent(product.getSkuCode()));
+        outbox.add(KafkaTopicConfig.PRODUCT_EVENTS_TOPIC, product.getSkuCode(), ProductDeletedEvent.TYPE,
+                new ProductDeletedEvent(product.getSkuCode()));
     }
 
     @Transactional(readOnly = true)

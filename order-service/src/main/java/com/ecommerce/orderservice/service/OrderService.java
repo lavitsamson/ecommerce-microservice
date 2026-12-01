@@ -2,21 +2,24 @@ package com.ecommerce.orderservice.service;
 
 import com.ecommerce.orderservice.client.InventoryServiceClient;
 import com.ecommerce.orderservice.client.ProductServiceClient;
+import com.ecommerce.orderservice.config.KafkaTopicConfig;
 import com.ecommerce.orderservice.dto.OrderLineItemsDto;
 import com.ecommerce.orderservice.dto.OrderRequest;
 import com.ecommerce.orderservice.dto.OrderResponse;
 import com.ecommerce.orderservice.dto.ProductPriceResponse;
+import com.ecommerce.orderservice.event.OrderCancelledEvent;
 import com.ecommerce.orderservice.event.OrderPlacedEvent;
+import com.ecommerce.orderservice.exception.ConflictException;
 import com.ecommerce.orderservice.exception.InvalidOrderException;
 import com.ecommerce.orderservice.exception.NotFoundException;
 import com.ecommerce.orderservice.exception.OutOfStockException;
 import com.ecommerce.orderservice.model.Order;
 import com.ecommerce.orderservice.model.OrderLineItems;
 import com.ecommerce.orderservice.model.OrderStatus;
+import com.ecommerce.orderservice.outbox.Outbox;
 import com.ecommerce.orderservice.repository.OrderRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -32,22 +35,27 @@ import java.util.UUID;
  * Orders follow a choreographed saga:
  * <ol>
  *   <li>{@link #placeOrder}: prices from product-service, a quick stock pre-check, then the order is
- *       stored as PENDING and an order-placed event is sent (after commit).</li>
+ *       stored as PENDING and an order-placed event is queued in the outbox, in the same transaction.</li>
  *   <li>inventory-service reserves the stock atomically and replies.</li>
  *   <li>{@link #confirm} / {@link #cancel} move the order to CONFIRMED or CANCELLED.</li>
  * </ol>
  * The pre-check only gives the client a fast, clear error; the reservation in inventory-service
  * is what actually guarantees stock is never oversold.
+ * <p>
+ * The customer can cancel an order ({@link #cancelByCustomer}); inventory-service then puts the
+ * reserved stock back.
  */
 @Service
 @RequiredArgsConstructor
 @Slf4j
 public class OrderService {
 
+    static final String CANCELLED_BY_CUSTOMER = "Cancelled by customer";
+
     private final OrderRepository orderRepository;
     private final InventoryServiceClient inventoryServiceClient;
     private final ProductServiceClient productServiceClient;
-    private final ApplicationEventPublisher events;
+    private final Outbox outbox;
 
     @Transactional
     public OrderResponse placeOrder(String userId, OrderRequest orderRequest) {
@@ -106,11 +114,40 @@ public class OrderService {
                 .orderLineItemsList(lines)
                 .build());
 
-        // Sent to Kafka by OrderProducer once this transaction has committed.
-        events.publishEvent(new OrderPlacedEvent(order.getOrderNumber(),
-                lines.stream().map(l -> new OrderPlacedEvent.Item(l.getSkuCode(), l.getQuantity())).toList()));
+        // Stored with the order, sent to Kafka by the outbox relay.
+        outbox.add(KafkaTopicConfig.ORDER_EVENTS_TOPIC, order.getOrderNumber(), OrderPlacedEvent.TYPE,
+                new OrderPlacedEvent(order.getOrderNumber(), items(order)));
 
         return OrderResponse.from(order);
+    }
+
+    /**
+     * The owner cancels a PENDING or CONFIRMED order. The order row is locked, so a stock reply
+     * arriving at the same moment either lands first (and the cancellation then releases the
+     * stock it reserved) or finds the order cancelled and is ignored.
+     *
+     * @throws NotFoundException if the order does not exist or belongs to someone else
+     * @throws ConflictException if the order is already cancelled
+     */
+    @Transactional
+    public OrderResponse cancelByCustomer(String userId, String orderNumber) {
+        Order order = orderRepository.lockByOrderNumberAndUserId(orderNumber, userId)
+                .orElseThrow(() -> new NotFoundException("Order not found"));
+        if (order.getStatus() == OrderStatus.CANCELLED) {
+            throw new ConflictException("Order is already cancelled");
+        }
+        log.info("Order {} {} -> CANCELLED by customer", orderNumber, order.getStatus());
+        order.setStatus(OrderStatus.CANCELLED);
+        order.setStatusReason(CANCELLED_BY_CUSTOMER);
+        outbox.add(KafkaTopicConfig.ORDER_EVENTS_TOPIC, orderNumber, OrderCancelledEvent.TYPE,
+                new OrderCancelledEvent(orderNumber, items(order)));
+        return OrderResponse.from(order);
+    }
+
+    private static List<OrderPlacedEvent.Item> items(Order order) {
+        return order.getOrderLineItemsList().stream()
+                .map(l -> new OrderPlacedEvent.Item(l.getSkuCode(), l.getQuantity()))
+                .toList();
     }
 
     @Transactional(readOnly = true)
@@ -138,9 +175,12 @@ public class OrderService {
         transition(orderNumber, OrderStatus.CANCELLED, reason);
     }
 
-    /** Idempotent: only a PENDING order changes state, so redelivered replies are ignored. */
+    /**
+     * Idempotent: only a PENDING order changes state, so redelivered replies, and replies for an
+     * order the customer has cancelled meanwhile, are ignored. Locked like {@link #cancelByCustomer}.
+     */
     private void transition(String orderNumber, OrderStatus target, String reason) {
-        Order order = orderRepository.findByOrderNumber(orderNumber).orElse(null);
+        Order order = orderRepository.lockByOrderNumber(orderNumber).orElse(null);
         if (order == null) {
             log.warn("Stock reservation result for unknown order {}", orderNumber);
             return;

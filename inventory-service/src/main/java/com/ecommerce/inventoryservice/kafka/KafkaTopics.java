@@ -10,7 +10,8 @@ import org.springframework.kafka.config.TopicBuilder;
 public class KafkaTopics {
 
     public static final String PRODUCT_EVENTS = "product-events";
-    public static final String ORDER_PLACED = "orderPlacedTopic";
+    /** Order placed and order cancelled, from order-service, keyed by order number. */
+    public static final String ORDER_EVENTS = "order-events";
     public static final String STOCK_RESERVATION_RESULT = "stock-reservation-result";
 
     @Bean

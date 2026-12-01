@@ -174,7 +174,7 @@ class InventoryIntegrationTest {
         String sku = stockRow(5);
         String orderNumber = unique("order");
 
-        send(KafkaTopics.ORDER_PLACED, orderNumber, "orderPlaced",
+        send(KafkaTopics.ORDER_EVENTS, orderNumber, "orderPlaced",
                 Map.of("orderNumber", orderNumber, "items", List.of(Map.of("skuCode", sku, "quantity", 2))));
 
         List<ConsumerRecord<String, String>> answer = repliesFor(orderNumber, 1);
@@ -189,7 +189,7 @@ class InventoryIntegrationTest {
         String sku = stockRow(1);
         String orderNumber = unique("order");
 
-        send(KafkaTopics.ORDER_PLACED, orderNumber, "orderPlaced",
+        send(KafkaTopics.ORDER_EVENTS, orderNumber, "orderPlaced",
                 Map.of("orderNumber", orderNumber, "items", List.of(Map.of("skuCode", sku, "quantity", 2))));
 
         List<ConsumerRecord<String, String>> answer = repliesFor(orderNumber, 1);
@@ -206,12 +206,36 @@ class InventoryIntegrationTest {
         Map<String, Object> event = Map.of("orderNumber", orderNumber,
                 "items", List.of(Map.of("skuCode", sku, "quantity", 2)));
 
-        send(KafkaTopics.ORDER_PLACED, orderNumber, "orderPlaced", event);
-        send(KafkaTopics.ORDER_PLACED, orderNumber, "orderPlaced", event);
+        send(KafkaTopics.ORDER_EVENTS, orderNumber, "orderPlaced", event);
+        send(KafkaTopics.ORDER_EVENTS, orderNumber, "orderPlaced", event);
 
         List<ConsumerRecord<String, String>> answers = repliesFor(orderNumber, 2);
         assertThat(answers).extracting(InventoryIntegrationTest::typeId).containsExactly("stockReserved", "stockReserved");
         assertThat(stockOf(sku)).isEqualTo(3);
+    }
+
+    @Test
+    void cancelledOrderGetsItsStockBackExactlyOnce() throws Exception {
+        String sku = stockRow(5);
+        String orderNumber = unique("order");
+        Map<String, Object> lines = Map.of("orderNumber", orderNumber,
+                "items", List.of(Map.of("skuCode", sku, "quantity", 2)));
+
+        send(KafkaTopics.ORDER_EVENTS, orderNumber, "orderPlaced", lines);
+        send(KafkaTopics.ORDER_EVENTS, orderNumber, "orderCancelled", lines);
+        send(KafkaTopics.ORDER_EVENTS, orderNumber, "orderCancelled", lines); // redelivery
+
+        await(() -> reservationRepository.findByOrderNumber(orderNumber)
+                .map(r -> r.getStatus() == StockReservation.Status.RELEASED).orElse(false));
+        assertThat(repliesFor(orderNumber, 1)).extracting(InventoryIntegrationTest::typeId).containsExactly("stockReserved");
+
+        // A later message on the topic has been handled, so the duplicate cancellation before it was too.
+        String marker = unique("order");
+        send(KafkaTopics.ORDER_EVENTS, marker, "orderPlaced",
+                Map.of("orderNumber", marker, "items", List.of(Map.of("skuCode", sku, "quantity", 1))));
+        repliesFor(marker, 1);
+
+        assertThat(stockOf(sku)).isEqualTo(4); // 5 - 2 + 2 - 1
     }
 
     @Test
@@ -220,11 +244,11 @@ class InventoryIntegrationTest {
         String sku = stockRow(5);
 
         // Not valid JSON for the declared type: must be skipped, not retried forever.
-        ProducerRecord<String, String> poison = new ProducerRecord<>(KafkaTopics.ORDER_PLACED, orderNumber, "{not json");
+        ProducerRecord<String, String> poison = new ProducerRecord<>(KafkaTopics.ORDER_EVENTS, orderNumber, "{not json");
         poison.headers().add("__TypeId__", "orderPlaced".getBytes(StandardCharsets.UTF_8));
         producer.send(poison).get();
 
-        send(KafkaTopics.ORDER_PLACED, orderNumber, "orderPlaced",
+        send(KafkaTopics.ORDER_EVENTS, orderNumber, "orderPlaced",
                 Map.of("orderNumber", orderNumber, "items", List.of(Map.of("skuCode", sku, "quantity", 1))));
 
         assertThat(repliesFor(orderNumber, 1)).extracting(InventoryIntegrationTest::typeId).containsExactly("stockReserved");

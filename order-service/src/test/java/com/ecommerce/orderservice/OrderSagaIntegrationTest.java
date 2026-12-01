@@ -4,8 +4,9 @@ import com.ecommerce.orderservice.client.InventoryServiceClient;
 import com.ecommerce.orderservice.client.ProductServiceClient;
 import com.ecommerce.orderservice.dto.InventoryResponse;
 import com.ecommerce.orderservice.dto.ProductPriceResponse;
-import com.ecommerce.orderservice.kafka.OrderProducer;
+import com.ecommerce.orderservice.config.KafkaTopicConfig;
 import com.ecommerce.orderservice.model.OrderStatus;
+import com.ecommerce.orderservice.outbox.OutboxRepository;
 import com.ecommerce.orderservice.repository.OrderRepository;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -48,8 +49,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * The order side of the saga with real MySQL and Kafka: placing an order emits order-placed after commit,
- * and inventory's reply (sent here by hand) moves the order to CONFIRMED or CANCELLED.
+ * The order side of the saga with real MySQL and Kafka: placing an order emits order-placed through the
+ * outbox, inventory's reply (sent here by hand) moves the order to CONFIRMED or CANCELLED, and a
+ * customer cancellation emits order-cancelled.
  * product-service and inventory-service are replaced by mocks of their Feign clients.
  */
 @SpringBootTest
@@ -64,6 +66,8 @@ class OrderSagaIntegrationTest {
     @Autowired
     private OrderRepository orderRepository;
     @Autowired
+    private OutboxRepository outboxRepository;
+    @Autowired
     private KafkaConnectionDetails kafka;
 
     @MockitoBean
@@ -72,19 +76,19 @@ class OrderSagaIntegrationTest {
     private InventoryServiceClient inventoryServiceClient;
 
     private KafkaProducer<String, String> producer;
-    private KafkaConsumer<String, String> orderPlaced;
+    private KafkaConsumer<String, String> orderEvents;
 
     @BeforeEach
     void connect() {
         String servers = String.join(",", kafka.getBootstrapServers());
         producer = new KafkaProducer<>(Map.of(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, servers),
                 new StringSerializer(), new StringSerializer());
-        orderPlaced = new KafkaConsumer<>(Map.of(
+        orderEvents = new KafkaConsumer<>(Map.of(
                 ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, servers,
                 ConsumerConfig.GROUP_ID_CONFIG, "test-" + UUID.randomUUID(),
                 ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest"
         ), new StringDeserializer(), new StringDeserializer());
-        orderPlaced.subscribe(List.of(OrderProducer.ORDER_PLACED_TOPIC));
+        orderEvents.subscribe(List.of(KafkaTopicConfig.ORDER_EVENTS_TOPIC));
 
         when(productServiceClient.getPrices(anyList())).thenReturn(List.of(
                 new ProductPriceResponse("A", new BigDecimal("2.50"))));
@@ -94,7 +98,7 @@ class OrderSagaIntegrationTest {
     @AfterEach
     void disconnect() {
         producer.close();
-        orderPlaced.close();
+        orderEvents.close();
     }
 
     private String placeOrder(String userId) throws Exception {
@@ -107,22 +111,28 @@ class OrderSagaIntegrationTest {
         return json.readTree(response).get("orderNumber").asText();
     }
 
-    private ConsumerRecord<String, String> orderPlacedRecord(String orderNumber) {
+    /** The messages on order-events for one order, in order; waits until {@code expected} have arrived. */
+    private List<ConsumerRecord<String, String>> orderEventRecords(String orderNumber, int expected) {
         Instant deadline = Instant.now().plusSeconds(30);
         List<ConsumerRecord<String, String>> found = new ArrayList<>();
-        while (Instant.now().isBefore(deadline) && found.isEmpty()) {
-            orderPlaced.poll(Duration.ofMillis(250)).forEach(r -> {
+        while (Instant.now().isBefore(deadline) && found.size() < expected) {
+            orderEvents.poll(Duration.ofMillis(250)).forEach(r -> {
                 if (orderNumber.equals(r.key())) {
                     found.add(r);
                 }
             });
         }
-        assertThat(found).as("order-placed event for %s", orderNumber).hasSize(1);
-        return found.get(0);
+        assertThat(found).as("order-events messages for %s", orderNumber).hasSize(expected);
+        return found;
+    }
+
+    private static String typeId(ConsumerRecord<String, String> record) {
+        Header type = record.headers().lastHeader("__TypeId__");
+        return new String(type.value(), StandardCharsets.UTF_8);
     }
 
     private void reply(String orderNumber, String typeId, Map<String, Object> payload) throws Exception {
-        var record = new ProducerRecord<>(OrderProducer.STOCK_RESERVATION_RESULT_TOPIC, orderNumber,
+        var record = new ProducerRecord<>(KafkaTopicConfig.STOCK_RESERVATION_RESULT_TOPIC, orderNumber,
                 json.writeValueAsString(payload));
         record.headers().add("__TypeId__", typeId.getBytes(StandardCharsets.UTF_8));
         producer.send(record).get();
@@ -144,9 +154,8 @@ class OrderSagaIntegrationTest {
     void placedOrderIsAnnouncedWithTheLogicalTypeId() throws Exception {
         String orderNumber = placeOrder("42");
 
-        ConsumerRecord<String, String> record = orderPlacedRecord(orderNumber);
-        Header type = record.headers().lastHeader("__TypeId__");
-        assertThat(new String(type.value(), StandardCharsets.UTF_8)).isEqualTo("orderPlaced");
+        ConsumerRecord<String, String> record = orderEventRecords(orderNumber, 1).get(0);
+        assertThat(typeId(record)).isEqualTo("orderPlaced");
 
         JsonNode body = json.readTree(record.value());
         assertThat(body.get("orderNumber").asText()).isEqualTo(orderNumber);
@@ -181,6 +190,42 @@ class OrderSagaIntegrationTest {
         mvc.perform(get("/api/order/" + orderNumber).header("X-User-Id", "42"))
                 .andExpect(jsonPath("$.status").value("CANCELLED"))
                 .andExpect(jsonPath("$.statusReason").value("Insufficient stock for A"));
+    }
+
+    @Test
+    void sentMessagesLeaveTheOutbox() throws Exception {
+        String orderNumber = placeOrder("42");
+        orderEventRecords(orderNumber, 1);
+
+        Instant deadline = Instant.now().plusSeconds(10);
+        while (outboxRepository.count() > 0 && Instant.now().isBefore(deadline)) {
+            Thread.sleep(100);
+        }
+        assertThat(outboxRepository.count()).isZero();
+    }
+
+    @Test
+    void customerCancelsAConfirmedOrderAndInventoryIsToldToPutTheStockBack() throws Exception {
+        String orderNumber = placeOrder("42");
+        reply(orderNumber, "stockReserved", Map.of("orderNumber", orderNumber));
+        assertThat(awaitStatusOtherThanPending(orderNumber)).isEqualTo(OrderStatus.CONFIRMED);
+
+        mvc.perform(post("/api/order/" + orderNumber + "/cancel").header("X-User-Id", "42"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("CANCELLED"))
+                .andExpect(jsonPath("$.statusReason").value("Cancelled by customer"));
+        mvc.perform(post("/api/order/" + orderNumber + "/cancel").header("X-User-Id", "42"))
+                .andExpect(status().isConflict());
+        mvc.perform(post("/api/order/" + orderNumber + "/cancel").header("X-User-Id", "someone-else"))
+                .andExpect(status().isNotFound());
+
+        // Placed, then cancelled, on the same topic and key: inventory sees them in this order.
+        List<ConsumerRecord<String, String>> records = orderEventRecords(orderNumber, 2);
+        assertThat(records).extracting(OrderSagaIntegrationTest::typeId).containsExactly("orderPlaced", "orderCancelled");
+        JsonNode cancelled = json.readTree(records.get(1).value());
+        assertThat(cancelled.get("orderNumber").asText()).isEqualTo(orderNumber);
+        assertThat(cancelled.get("items").get(0).get("skuCode").asText()).isEqualTo("A");
+        assertThat(cancelled.get("items").get(0).get("quantity").asInt()).isEqualTo(2);
     }
 
     @Test
