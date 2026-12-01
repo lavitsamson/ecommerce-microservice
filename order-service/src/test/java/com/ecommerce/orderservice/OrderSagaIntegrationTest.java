@@ -1,5 +1,7 @@
 package com.ecommerce.orderservice;
 
+import com.ecommerce.orderservice.security.TestTokens;
+import org.springframework.http.HttpHeaders;
 import com.ecommerce.orderservice.client.InventoryServiceClient;
 import com.ecommerce.orderservice.client.ProductServiceClient;
 import com.ecommerce.orderservice.dto.InventoryResponse;
@@ -102,7 +104,7 @@ class OrderSagaIntegrationTest {
     }
 
     private String placeOrder(String userId) throws Exception {
-        String response = mvc.perform(post("/api/order").header("X-User-Id", userId)
+        String response = mvc.perform(post("/api/order").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer(userId))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"orderLineItemsDtoList\": [{\"skuCode\": \"A\", \"quantity\": 2}]}"))
                 .andExpect(status().isCreated())
@@ -170,7 +172,7 @@ class OrderSagaIntegrationTest {
         reply(orderNumber, "stockReserved", Map.of("orderNumber", orderNumber));
 
         assertThat(awaitStatusOtherThanPending(orderNumber)).isEqualTo(OrderStatus.CONFIRMED);
-        mvc.perform(get("/api/order/" + orderNumber).header("X-User-Id", "42"))
+        mvc.perform(get("/api/order/" + orderNumber).header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42")))
                 .andExpect(jsonPath("$.status").value("CONFIRMED"));
     }
 
@@ -187,7 +189,7 @@ class OrderSagaIntegrationTest {
         reply(marker, "stockReserved", Map.of("orderNumber", marker));
         assertThat(awaitStatusOtherThanPending(marker)).isEqualTo(OrderStatus.CONFIRMED); // later message processed
 
-        mvc.perform(get("/api/order/" + orderNumber).header("X-User-Id", "42"))
+        mvc.perform(get("/api/order/" + orderNumber).header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42")))
                 .andExpect(jsonPath("$.status").value("CANCELLED"))
                 .andExpect(jsonPath("$.statusReason").value("Insufficient stock for A"));
     }
@@ -210,13 +212,13 @@ class OrderSagaIntegrationTest {
         reply(orderNumber, "stockReserved", Map.of("orderNumber", orderNumber));
         assertThat(awaitStatusOtherThanPending(orderNumber)).isEqualTo(OrderStatus.CONFIRMED);
 
-        mvc.perform(post("/api/order/" + orderNumber + "/cancel").header("X-User-Id", "42"))
+        mvc.perform(post("/api/order/" + orderNumber + "/cancel").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("CANCELLED"))
                 .andExpect(jsonPath("$.statusReason").value("Cancelled by customer"));
-        mvc.perform(post("/api/order/" + orderNumber + "/cancel").header("X-User-Id", "42"))
+        mvc.perform(post("/api/order/" + orderNumber + "/cancel").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42")))
                 .andExpect(status().isConflict());
-        mvc.perform(post("/api/order/" + orderNumber + "/cancel").header("X-User-Id", "someone-else"))
+        mvc.perform(post("/api/order/" + orderNumber + "/cancel").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("someone-else")))
                 .andExpect(status().isNotFound());
 
         // Placed, then cancelled, on the same topic and key: inventory sees them in this order.
@@ -246,9 +248,9 @@ class OrderSagaIntegrationTest {
     void ordersAreOnlyVisibleToTheirOwner() throws Exception {
         String orderNumber = placeOrder("owner-" + UUID.randomUUID());
 
-        mvc.perform(get("/api/order/" + orderNumber).header("X-User-Id", "someone-else"))
+        mvc.perform(get("/api/order/" + orderNumber).header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("someone-else")))
                 .andExpect(status().isNotFound());
-        mvc.perform(get("/api/order").header("X-User-Id", "someone-else-" + UUID.randomUUID()))
+        mvc.perform(get("/api/order").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("someone-else-" + UUID.randomUUID())))
                 .andExpect(jsonPath("$").isEmpty());
     }
 }

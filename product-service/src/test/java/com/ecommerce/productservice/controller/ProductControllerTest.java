@@ -1,5 +1,7 @@
 package com.ecommerce.productservice.controller;
 
+import com.ecommerce.productservice.security.AdminMockMvc;
+import org.springframework.context.annotation.Import;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -37,6 +39,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @WebMvcTest(ProductController.class)
+@Import(AdminMockMvc.class)
 class ProductControllerTest {
 
     private static final String VALID_PRODUCT = """

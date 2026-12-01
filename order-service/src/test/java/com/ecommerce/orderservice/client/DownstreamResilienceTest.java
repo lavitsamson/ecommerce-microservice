@@ -1,5 +1,7 @@
 package com.ecommerce.orderservice.client;
 
+import com.ecommerce.orderservice.security.TestTokens;
+import org.springframework.http.HttpHeaders;
 import com.ecommerce.orderservice.TestcontainersConfiguration;
 import com.ecommerce.orderservice.repository.OrderRepository;
 import com.sun.net.httpserver.HttpExchange;
@@ -97,7 +99,7 @@ class DownstreamResilienceTest {
     }
 
     private ResultActions placeOrder() throws Exception {
-        return mvc.perform(post("/api/order").header("X-User-Id", "resilience-user")
+        return mvc.perform(post("/api/order").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("resilience-user"))
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"orderLineItemsDtoList\": [{\"skuCode\": \"A\", \"quantity\": 1}]}"));
     }

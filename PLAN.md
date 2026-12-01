@@ -37,7 +37,12 @@ Phases are ordered so that each one leaves the system in a runnable state. Do no
 - [x] Add `userId` and `role` claims to the JWT. Gateway strips any incoming `X-User-Id`/`X-User-Role` headers and sets them from the validated token.
 - [x] Disable `discovery.locator.enabled` (it exposes every service at `/<service-id>/**`).
 - [x] Services are not reachable except through the gateway: under Compose they sit on an `internal` Docker network and only the gateway is published (done in Phase 4).
-- [ ] Optional, defence in depth: services reject requests without a gateway-signed header, or validate the JWT themselves.
+- [x] Defence in depth (done 2026-12-01): product-, inventory-, cart- and order-service **validate the JWT themselves** (`JwtAuthenticationFilter`, jjwt, the shared `JWT_SECRET`), so the `X-User-*` headers are no longer trusted.
+  - Without a valid token (signature, expiry, subject, role): 401 problem+json. Public paths match the gateway's (product reads), plus actuator and `/v3/api-docs`.
+  - The `X-User-*` headers the controllers read are replaced with the token's claims by a request wrapper, so controllers are unchanged. On public paths they are removed.
+  - ADMIN rules are enforced again in product and inventory (403).
+  - order-service forwards the caller's token on Feign calls (`AuthorizationRelay`), since inventory-service now requires one. auth-service already authenticated every request itself.
+  - Tests: a filter test per service (forged, expired and role-less tokens; spoofed headers replaced; public paths; admin rules); cart/order tests send real tokens; product/inventory MockMvc tests act as admin by default. Smoke test: from inside the Compose network, a forged `X-User-Id` without a token gets 401 and a customer token cannot create a product (403).
 
 **Authorisation / business rules**
 - [x] Cart: drop `@RequestParam userId`; read it from `X-User-Id`.

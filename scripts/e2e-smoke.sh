@@ -137,6 +137,17 @@ sleep 3
 check "inventory row removed" 404 "$(code -H "$C" "$G/api/inventory/$TEMP")"
 check "delete again -> 404" 404 "$(code -X DELETE -H "$A" "$G/api/products/$TEMP_ID")"
 
+echo "--- defence in depth: calling services directly, past the gateway"
+# From inside the Compose network (the gateway's container), as an attacker who got onto it could.
+if [ -n "$(docker compose ps -q api-gateway 2>/dev/null)" ]; then
+  direct() { docker compose exec -T api-gateway wget -q -S -O /dev/null "$@" 2>&1 | grep -oE 'HTTP/1.1 [0-9]+' | tail -1 | cut -d' ' -f2; }
+  check "forged X-User-Id, no token -> 401" 401 "$(direct --header 'X-User-Id: 1' http://cart-service:8085/api/cart)"
+  check "customer token cannot create a product -> 403" 403     "$(direct --header "$C" --header "$J" --post-data '{"name":"X","price":1,"skuCode":"X"}' http://product-service:8082/api/products)"
+  check "a valid token works directly" 200 "$(direct --header "$C" http://cart-service:8085/api/cart)"
+else
+  echo "SKIP  not a Compose stack"
+fi
+
 echo "--- observability"
 check "gateway metrics not public -> 404" 404 "$(code "$G/actuator/prometheus")"
 ZTRACE=$(curl -s "$Z/api/v2/trace/$TRACE")

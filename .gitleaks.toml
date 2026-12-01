@@ -1,0 +1,13 @@
+# gitleaks configuration (picked up automatically from the repository root).
+# The default rules, plus an allowlist for the dummy JWT secret the tests share. It is matched by
+# value, so it stays accepted however often the test files move or get rewritten (.gitleaksignore
+# entries are tied to one commit and would be flagged again after a squash merge).
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Dummy JWT secret used only by the tests; it never signs a real token"
+regexTarget = "secret"
+regexes = [
+  '''^test-secret-that-is-at-least-32-bytes-long-0123456789$''',
+]

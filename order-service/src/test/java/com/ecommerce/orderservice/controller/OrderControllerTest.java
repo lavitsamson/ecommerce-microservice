@@ -1,5 +1,7 @@
 package com.ecommerce.orderservice.controller;
 
+import com.ecommerce.orderservice.security.TestTokens;
+import org.springframework.http.HttpHeaders;
 import com.ecommerce.orderservice.dto.OrderRequest;
 import com.ecommerce.orderservice.dto.OrderResponse;
 import com.ecommerce.orderservice.exception.ConflictException;
@@ -54,7 +56,7 @@ class OrderControllerTest {
     }
 
     private org.springframework.test.web.servlet.ResultActions place(String body) throws Exception {
-        return mvc.perform(post("/api/order").header("X-User-Id", "42")
+        return mvc.perform(post("/api/order").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42"))
                 .contentType(MediaType.APPLICATION_JSON).content(body));
     }
 
@@ -108,9 +110,10 @@ class OrderControllerTest {
     }
 
     @Test
-    void missingUserHeaderIsABadRequest() throws Exception {
-        mvc.perform(post("/api/order").contentType(MediaType.APPLICATION_JSON).content(ONE_LINE))
-                .andExpect(status().isBadRequest());
+    void withoutATokenTheRequestNeverReachesTheController() throws Exception {
+        // Even with the identity header the gateway would set: the service verifies the token itself.
+        mvc.perform(post("/api/order").header("X-User-Id", "42").contentType(MediaType.APPLICATION_JSON).content(ONE_LINE))
+                .andExpect(status().isUnauthorized());
         verifyNoInteractions(orderService);
     }
 
@@ -141,10 +144,10 @@ class OrderControllerTest {
         when(orderService.getOrder("42", "o-1")).thenReturn(pending());
         when(orderService.getOrder("7", "o-1")).thenThrow(new NotFoundException("Order not found"));
 
-        mvc.perform(get("/api/order").header("X-User-Id", "42"))
+        mvc.perform(get("/api/order").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42")))
                 .andExpect(status().isOk()).andExpect(jsonPath("$[0].orderNumber").value("o-1"));
-        mvc.perform(get("/api/order/o-1").header("X-User-Id", "42")).andExpect(status().isOk());
-        mvc.perform(get("/api/order/o-1").header("X-User-Id", "7")).andExpect(status().isNotFound());
+        mvc.perform(get("/api/order/o-1").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42"))).andExpect(status().isOk());
+        mvc.perform(get("/api/order/o-1").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("7"))).andExpect(status().isNotFound());
     }
 
     @Test
@@ -152,7 +155,7 @@ class OrderControllerTest {
         when(orderService.cancelByCustomer("42", "o-1")).thenReturn(new OrderResponse("o-1", OrderStatus.CANCELLED,
                 "Cancelled by customer", LocalDateTime.of(2026, 1, 1, 12, 0), new BigDecimal("5.00"), List.of()));
 
-        mvc.perform(post("/api/order/o-1/cancel").header("X-User-Id", "42"))
+        mvc.perform(post("/api/order/o-1/cancel").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("CANCELLED"))
                 .andExpect(jsonPath("$.statusReason").value("Cancelled by customer"));
@@ -163,11 +166,11 @@ class OrderControllerTest {
         when(orderService.cancelByCustomer("7", "o-1")).thenThrow(new NotFoundException("Order not found"));
         when(orderService.cancelByCustomer("42", "o-1")).thenThrow(new ConflictException("Order is already cancelled"));
 
-        mvc.perform(post("/api/order/o-1/cancel").header("X-User-Id", "7")).andExpect(status().isNotFound());
-        mvc.perform(post("/api/order/o-1/cancel").header("X-User-Id", "42"))
+        mvc.perform(post("/api/order/o-1/cancel").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("7"))).andExpect(status().isNotFound());
+        mvc.perform(post("/api/order/o-1/cancel").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42")))
                 .andExpect(status().isConflict())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.detail").value("Order is already cancelled"));
-        mvc.perform(post("/api/order/o-1/cancel")).andExpect(status().isBadRequest()); // no user header
+        mvc.perform(post("/api/order/o-1/cancel")).andExpect(status().isUnauthorized()); // no token
     }
 }
