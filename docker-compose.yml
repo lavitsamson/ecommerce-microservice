@@ -251,7 +251,7 @@ services:
   # Dashboards (anonymous read-only access; admin password from .env): http://localhost:3001
   # Port 3001, because 3000 is a usual frontend dev server port (see CORS_ALLOWED_ORIGINS).
   grafana:
-    image: grafana/grafana:12.2.1
+    image: grafana/grafana:12.4.16
     profiles: [monitoring]
     restart: unless-stopped
     networks: [backend, edge]
