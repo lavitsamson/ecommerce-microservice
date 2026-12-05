@@ -88,7 +88,7 @@ services:
   # Traces of every request, across services and Kafka: http://localhost:9411
   # Spans are kept in memory only (lost on restart), which is enough for a development stack.
   zipkin:
-    image: openzipkin/zipkin-slim:3.5.1
+    image: openzipkin/zipkin-slim:3.6.1
     restart: unless-stopped
     networks: [backend, edge]
     ports:
