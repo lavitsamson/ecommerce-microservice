@@ -54,7 +54,7 @@ jobs:
         run: |
           {
             echo "JWT_SECRET=$(openssl rand -base64 64 | tr -d '\n')"
-            for v in MYSQL_ROOT_PASSWORD AUTH_DB_PASSWORD PRODUCT_DB_PASSWORD INVENTORY_DB_PASSWORD CART_DB_PASSWORD ORDER_DB_PASSWORD; do
+            for v in MYSQL_ROOT_PASSWORD AUTH_DB_PASSWORD PRODUCT_DB_PASSWORD INVENTORY_DB_PASSWORD CART_DB_PASSWORD ORDER_DB_PASSWORD PAYMENT_DB_PASSWORD NOTIFICATION_DB_PASSWORD; do
               echo "$v=$(openssl rand -hex 16)"
             done
             echo "ADMIN_EMAIL=admin@example.com"

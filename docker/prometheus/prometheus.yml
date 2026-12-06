@@ -14,5 +14,7 @@ scrape_configs:
           - inventory-service:8083
           - order-service:8084
           - cart-service:8085
+          - payment-service:8086
+          - notification-service:8087
           # The gateway's actuator is on its management port, not on the public 8080.
           - api-gateway:8090

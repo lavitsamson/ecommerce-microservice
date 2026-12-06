@@ -54,9 +54,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * The order side of the saga with real MySQL and Kafka: placing an order emits order-placed through the
- * outbox, inventory's reply (sent here by hand) moves the order to CONFIRMED or CANCELLED, and a
- * customer cancellation emits order-cancelled.
- * product-service and inventory-service are replaced by mocks of their Feign clients.
+ * outbox; inventory's reply (sent here by hand) moves the order to AWAITING_PAYMENT, with a payment
+ * request, or cancels it; payment-service's reply (also by hand) confirms or cancels it. Every final
+ * state is announced on order-status, and a customer cancellation emits order-cancelled.
+ * product-service, inventory-service and cart-service are replaced by mocks of their Feign clients.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -82,19 +83,22 @@ class OrderSagaIntegrationTest {
     private CartServiceClient cartServiceClient;
 
     private KafkaProducer<String, String> producer;
-    private KafkaConsumer<String, String> orderEvents;
+    private KafkaConsumer<String, String> consumer;
+    /** Everything read so far, per topic; tests pick their order's messages by key. */
+    private final Map<String, List<ConsumerRecord<String, String>>> received = new java.util.HashMap<>();
 
     @BeforeEach
     void connect() {
         String servers = String.join(",", kafka.getBootstrapServers());
         producer = new KafkaProducer<>(Map.of(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, servers),
                 new StringSerializer(), new StringSerializer());
-        orderEvents = new KafkaConsumer<>(Map.of(
+        consumer = new KafkaConsumer<>(Map.of(
                 ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, servers,
                 ConsumerConfig.GROUP_ID_CONFIG, "test-" + UUID.randomUUID(),
                 ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest"
         ), new StringDeserializer(), new StringDeserializer());
-        orderEvents.subscribe(List.of(KafkaTopicConfig.ORDER_EVENTS_TOPIC));
+        consumer.subscribe(List.of(KafkaTopicConfig.ORDER_EVENTS_TOPIC, KafkaTopicConfig.PAYMENT_REQUESTS_TOPIC,
+                KafkaTopicConfig.ORDER_STATUS_TOPIC));
 
         when(productServiceClient.getPrices(anyList())).thenReturn(List.of(
                 new ProductPriceResponse("A", new BigDecimal("2.50"))));
@@ -104,7 +108,7 @@ class OrderSagaIntegrationTest {
     @AfterEach
     void disconnect() {
         producer.close();
-        orderEvents.close();
+        consumer.close();
     }
 
     private String placeOrder(String userId) throws Exception {
@@ -117,19 +121,25 @@ class OrderSagaIntegrationTest {
         return json.readTree(response).get("orderNumber").asText();
     }
 
-    /** The messages on order-events for one order, in order; waits until {@code expected} have arrived. */
-    private List<ConsumerRecord<String, String>> orderEventRecords(String orderNumber, int expected) {
+    /** The messages on a topic for one order, in order; waits until {@code expected} have arrived. */
+    private List<ConsumerRecord<String, String>> records(String topic, String orderNumber, int expected) {
         Instant deadline = Instant.now().plusSeconds(30);
-        List<ConsumerRecord<String, String>> found = new ArrayList<>();
+        List<ConsumerRecord<String, String>> found = forOrder(topic, orderNumber);
         while (Instant.now().isBefore(deadline) && found.size() < expected) {
-            orderEvents.poll(Duration.ofMillis(250)).forEach(r -> {
-                if (orderNumber.equals(r.key())) {
-                    found.add(r);
-                }
-            });
+            consumer.poll(Duration.ofMillis(250))
+                    .forEach(r -> received.computeIfAbsent(r.topic(), t -> new ArrayList<>()).add(r));
+            found = forOrder(topic, orderNumber);
         }
-        assertThat(found).as("order-events messages for %s", orderNumber).hasSize(expected);
+        assertThat(found).as("%s messages for %s", topic, orderNumber).hasSize(expected);
         return found;
+    }
+
+    private List<ConsumerRecord<String, String>> forOrder(String topic, String orderNumber) {
+        return received.getOrDefault(topic, List.of()).stream().filter(r -> orderNumber.equals(r.key())).toList();
+    }
+
+    private List<ConsumerRecord<String, String>> orderEventRecords(String orderNumber, int expected) {
+        return records(KafkaTopicConfig.ORDER_EVENTS_TOPIC, orderNumber, expected);
     }
 
     private static String typeId(ConsumerRecord<String, String> record) {
@@ -137,23 +147,45 @@ class OrderSagaIntegrationTest {
         return new String(type.value(), StandardCharsets.UTF_8);
     }
 
+    /** A reply from inventory-service. */
     private void reply(String orderNumber, String typeId, Map<String, Object> payload) throws Exception {
-        var record = new ProducerRecord<>(KafkaTopicConfig.STOCK_RESERVATION_RESULT_TOPIC, orderNumber,
-                json.writeValueAsString(payload));
+        send(KafkaTopicConfig.STOCK_RESERVATION_RESULT_TOPIC, orderNumber, typeId, payload);
+    }
+
+    /** A reply from payment-service. */
+    private void paymentReply(String orderNumber, String typeId, Map<String, Object> payload) throws Exception {
+        send(KafkaTopicConfig.PAYMENT_RESULTS_TOPIC, orderNumber, typeId, payload);
+    }
+
+    private void send(String topic, String orderNumber, String typeId, Map<String, Object> payload) throws Exception {
+        var record = new ProducerRecord<>(topic, orderNumber, json.writeValueAsString(payload));
         record.headers().add("__TypeId__", typeId.getBytes(StandardCharsets.UTF_8));
         producer.send(record).get();
     }
 
-    private OrderStatus awaitStatusOtherThanPending(String orderNumber) throws InterruptedException {
+    /** Waits until the order leaves {@code from}; returns its status then (or {@code from} after 30 s). */
+    private OrderStatus awaitStatusOtherThan(String orderNumber, OrderStatus from) throws InterruptedException {
         Instant deadline = Instant.now().plusSeconds(30);
         while (Instant.now().isBefore(deadline)) {
             OrderStatus status = orderRepository.findByOrderNumber(orderNumber).orElseThrow().getStatus();
-            if (status != OrderStatus.PENDING) {
+            if (status != from) {
                 return status;
             }
             Thread.sleep(200);
         }
-        return OrderStatus.PENDING;
+        return from;
+    }
+
+    private OrderStatus awaitStatusOtherThanPending(String orderNumber) throws InterruptedException {
+        return awaitStatusOtherThan(orderNumber, OrderStatus.PENDING);
+    }
+
+    /** Both saga steps succeed. */
+    private void reserveAndPay(String orderNumber) throws Exception {
+        reply(orderNumber, "stockReserved", Map.of("orderNumber", orderNumber));
+        assertThat(awaitStatusOtherThanPending(orderNumber)).isEqualTo(OrderStatus.AWAITING_PAYMENT);
+        paymentReply(orderNumber, "paymentCompleted", Map.of("orderNumber", orderNumber));
+        assertThat(awaitStatusOtherThan(orderNumber, OrderStatus.AWAITING_PAYMENT)).isEqualTo(OrderStatus.CONFIRMED);
     }
 
     @Test
@@ -170,14 +202,47 @@ class OrderSagaIntegrationTest {
     }
 
     @Test
-    void reservedReplyConfirmsTheOrder() throws Exception {
+    void reservedStockRequestsThePaymentAndACompletedPaymentConfirmsTheOrder() throws Exception {
         String orderNumber = placeOrder("42");
 
         reply(orderNumber, "stockReserved", Map.of("orderNumber", orderNumber));
+        assertThat(awaitStatusOtherThanPending(orderNumber)).isEqualTo(OrderStatus.AWAITING_PAYMENT);
 
-        assertThat(awaitStatusOtherThanPending(orderNumber)).isEqualTo(OrderStatus.CONFIRMED);
+        ConsumerRecord<String, String> request = records(KafkaTopicConfig.PAYMENT_REQUESTS_TOPIC, orderNumber, 1).get(0);
+        assertThat(typeId(request)).isEqualTo("paymentRequested");
+        JsonNode body = json.readTree(request.value());
+        assertThat(body.get("userId").asText()).isEqualTo("42");
+        assertThat(body.get("amount").decimalValue()).isEqualByComparingTo("5.00");
+
+        paymentReply(orderNumber, "paymentCompleted", Map.of("orderNumber", orderNumber));
+        assertThat(awaitStatusOtherThan(orderNumber, OrderStatus.AWAITING_PAYMENT)).isEqualTo(OrderStatus.CONFIRMED);
         mvc.perform(get("/api/order/" + orderNumber).header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42")))
                 .andExpect(jsonPath("$.status").value("CONFIRMED"));
+
+        // notification-service is told, with the address from the token.
+        ConsumerRecord<String, String> announced = records(KafkaTopicConfig.ORDER_STATUS_TOPIC, orderNumber, 1).get(0);
+        assertThat(typeId(announced)).isEqualTo("orderStatusChanged");
+        JsonNode status = json.readTree(announced.value());
+        assertThat(status.get("status").asText()).isEqualTo("CONFIRMED");
+        assertThat(status.get("email").asText()).isEqualTo("user42@example.com");
+        assertThat(status.get("totalAmount").decimalValue()).isEqualByComparingTo("5.00");
+        assertThat(status.get("items").get(0).get("skuCode").asText()).isEqualTo("A");
+    }
+
+    @Test
+    void aFailedPaymentCancelsTheOrderAndTellsInventoryToPutTheStockBack() throws Exception {
+        String orderNumber = placeOrder("42");
+        reply(orderNumber, "stockReserved", Map.of("orderNumber", orderNumber));
+        assertThat(awaitStatusOtherThanPending(orderNumber)).isEqualTo(OrderStatus.AWAITING_PAYMENT);
+
+        paymentReply(orderNumber, "paymentFailed", Map.of("orderNumber", orderNumber, "reason", "Payment declined"));
+
+        assertThat(awaitStatusOtherThan(orderNumber, OrderStatus.AWAITING_PAYMENT)).isEqualTo(OrderStatus.CANCELLED);
+        assertThat(orderEventRecords(orderNumber, 2)).extracting(OrderSagaIntegrationTest::typeId)
+                .containsExactly("orderPlaced", "orderCancelled");
+        JsonNode status = json.readTree(records(KafkaTopicConfig.ORDER_STATUS_TOPIC, orderNumber, 1).get(0).value());
+        assertThat(status.get("status").asText()).isEqualTo("CANCELLED");
+        assertThat(status.get("reason").asText()).isEqualTo("Payment declined");
     }
 
     @Test
@@ -191,7 +256,8 @@ class OrderSagaIntegrationTest {
         reply(orderNumber, "stockReserved", Map.of("orderNumber", orderNumber));
         String marker = placeOrder("42");
         reply(marker, "stockReserved", Map.of("orderNumber", marker));
-        assertThat(awaitStatusOtherThanPending(marker)).isEqualTo(OrderStatus.CONFIRMED); // later message processed
+        assertThat(awaitStatusOtherThanPending(marker)).isEqualTo(OrderStatus.AWAITING_PAYMENT); // later message processed
+        assertThat(forOrder(KafkaTopicConfig.PAYMENT_REQUESTS_TOPIC, orderNumber)).isEmpty();
 
         mvc.perform(get("/api/order/" + orderNumber).header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42")))
                 .andExpect(jsonPath("$.status").value("CANCELLED"))
@@ -211,10 +277,9 @@ class OrderSagaIntegrationTest {
     }
 
     @Test
-    void customerCancelsAConfirmedOrderAndInventoryIsToldToPutTheStockBack() throws Exception {
+    void customerCancelsAConfirmedOrderAndInventoryAndPaymentAreTold() throws Exception {
         String orderNumber = placeOrder("42");
-        reply(orderNumber, "stockReserved", Map.of("orderNumber", orderNumber));
-        assertThat(awaitStatusOtherThanPending(orderNumber)).isEqualTo(OrderStatus.CONFIRMED);
+        reserveAndPay(orderNumber);
 
         mvc.perform(post("/api/order/" + orderNumber + "/cancel").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42")))
                 .andExpect(status().isOk())

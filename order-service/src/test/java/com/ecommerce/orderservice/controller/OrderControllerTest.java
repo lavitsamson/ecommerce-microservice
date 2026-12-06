@@ -62,7 +62,8 @@ class OrderControllerTest {
 
     @Test
     void placeReturns201Pending() throws Exception {
-        when(orderService.placeOrder(eq("42"), any(OrderRequest.class))).thenReturn(pending());
+        // The address comes from the token's email claim.
+        when(orderService.placeOrder(eq("42"), eq("user42@example.com"), any(OrderRequest.class))).thenReturn(pending());
 
         place(ONE_LINE)
                 .andExpect(status().isCreated())
@@ -119,10 +120,10 @@ class OrderControllerTest {
 
     @Test
     void domainErrorsMapToTheirStatus() throws Exception {
-        when(orderService.placeOrder(any(), any())).thenThrow(new InvalidOrderException("Unknown products: X"));
+        when(orderService.placeOrder(any(), any(), any())).thenThrow(new InvalidOrderException("Unknown products: X"));
         place(ONE_LINE).andExpect(status().isBadRequest()).andExpect(jsonPath("$.detail").value("Unknown products: X"));
 
-        doThrow(new OutOfStockException("Insufficient stock for: A")).when(orderService).placeOrder(any(), any());
+        doThrow(new OutOfStockException("Insufficient stock for: A")).when(orderService).placeOrder(any(), any(), any());
         place(ONE_LINE).andExpect(status().isConflict())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
     }
@@ -131,7 +132,7 @@ class OrderControllerTest {
     void downstreamFailureIsServiceUnavailable() throws Exception {
         Request request = Request.create(Request.HttpMethod.GET, "/api/products/prices", Map.of(), null,
                 StandardCharsets.UTF_8, null);
-        when(orderService.placeOrder(any(), any()))
+        when(orderService.placeOrder(any(), any(), any()))
                 .thenThrow(new FeignException.InternalServerError("boom", request, null, Map.of()));
 
         place(ONE_LINE).andExpect(status().isServiceUnavailable())
@@ -152,7 +153,7 @@ class OrderControllerTest {
 
     @Test
     void checkoutReturns201Pending() throws Exception {
-        when(orderService.checkout("42")).thenReturn(pending());
+        when(orderService.checkout("42", "user42@example.com")).thenReturn(pending());
 
         mvc.perform(post("/api/order/checkout").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42")))
                 .andExpect(status().isCreated())
@@ -161,7 +162,7 @@ class OrderControllerTest {
 
     @Test
     void checkoutOfAnEmptyCartIsABadRequest() throws Exception {
-        when(orderService.checkout("42")).thenThrow(new InvalidOrderException("The cart is empty"));
+        when(orderService.checkout("42", "user42@example.com")).thenThrow(new InvalidOrderException("The cart is empty"));
 
         mvc.perform(post("/api/order/checkout").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("42")))
                 .andExpect(status().isBadRequest())

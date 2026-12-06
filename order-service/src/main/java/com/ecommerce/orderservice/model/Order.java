@@ -26,6 +26,13 @@ public class Order {
     @Column(nullable = false, length = 64, updatable = false)
     private String userId;
 
+    /**
+     * The customer's email address when the order was placed (the token's email claim), for
+     * notification-service. Null for orders placed before it was stored.
+     */
+    @Column(updatable = false)
+    private String userEmail;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 16)
     private OrderStatus status;

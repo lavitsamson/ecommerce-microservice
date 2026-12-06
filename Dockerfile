@@ -18,6 +18,8 @@ COPY product-service/pom.xml product-service/
 COPY inventory-service/pom.xml inventory-service/
 COPY cart-service/pom.xml cart-service/
 COPY order-service/pom.xml order-service/
+COPY payment-service/pom.xml payment-service/
+COPY notification-service/pom.xml notification-service/
 # A Windows checkout may have CRLF line endings, which break the shell script.
 RUN sed -i 's/\r$//' mvnw && chmod +x mvnw
 
