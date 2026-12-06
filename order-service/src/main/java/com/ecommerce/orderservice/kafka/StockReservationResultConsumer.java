@@ -9,7 +9,7 @@ import org.springframework.kafka.annotation.KafkaHandler;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 
-/** Final saga step: inventory's reply moves the order out of PENDING. */
+/** Saga step: inventory's reply moves the order on to payment, or cancels it. */
 @Component
 @RequiredArgsConstructor
 @KafkaListener(topics = KafkaTopicConfig.STOCK_RESERVATION_RESULT_TOPIC, groupId = "order-group")
@@ -19,11 +19,11 @@ public class StockReservationResultConsumer {
 
     @KafkaHandler
     public void onReserved(StockReservedEvent event) {
-        orderService.confirm(event.orderNumber());
+        orderService.stockReserved(event.orderNumber());
     }
 
     @KafkaHandler
     public void onRejected(StockRejectedEvent event) {
-        orderService.cancel(event.orderNumber(), event.reason());
+        orderService.stockRejected(event.orderNumber(), event.reason());
     }
 }

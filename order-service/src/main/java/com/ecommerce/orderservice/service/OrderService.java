@@ -11,6 +11,8 @@ import com.ecommerce.orderservice.dto.OrderResponse;
 import com.ecommerce.orderservice.dto.ProductPriceResponse;
 import com.ecommerce.orderservice.event.OrderCancelledEvent;
 import com.ecommerce.orderservice.event.OrderPlacedEvent;
+import com.ecommerce.orderservice.event.OrderStatusChangedEvent;
+import com.ecommerce.orderservice.event.PaymentRequestedEvent;
 import com.ecommerce.orderservice.exception.ConflictException;
 import com.ecommerce.orderservice.exception.InvalidOrderException;
 import com.ecommerce.orderservice.exception.NotFoundException;
@@ -35,20 +37,29 @@ import java.util.TreeMap;
 import java.util.UUID;
 
 /**
- * Orders follow a choreographed saga:
+ * Orders follow a choreographed saga. Every message goes through the outbox, in the transaction that
+ * changes the order, so a message is sent if and only if the change committed.
  * <ol>
  *   <li>{@link #placeOrder}: prices from product-service, a quick stock pre-check, then the order is
- *       stored as PENDING and an order-placed event is queued in the outbox, in the same transaction.</li>
- *   <li>inventory-service reserves the stock atomically and replies.</li>
- *   <li>{@link #confirm} / {@link #cancel} move the order to CONFIRMED or CANCELLED.</li>
+ *       stored as PENDING and an order-placed event is queued.</li>
+ *   <li>inventory-service reserves the stock atomically and replies: {@link #stockReserved} moves the
+ *       order to AWAITING_PAYMENT and asks payment-service for the payment; {@link #stockRejected}
+ *       cancels it.</li>
+ *   <li>payment-service charges the total and replies: {@link #paymentCompleted} confirms the order;
+ *       {@link #paymentFailed} cancels it and sends order-cancelled, so inventory-service puts the
+ *       stock back (the compensating step).</li>
  * </ol>
  * The pre-check only gives the client a fast, clear error; the reservation in inventory-service
  * is what actually guarantees stock is never oversold.
  * <p>
  * The customer can cancel an order ({@link #cancelByCustomer}); inventory-service then puts the
- * reserved stock back.
+ * reserved stock back and payment-service refunds a captured payment.
  * <p>
- * Metric {@code orders{event=placed|confirmed|rejected|cancelled}} counts the orders through these steps.
+ * Whenever an order ends up CONFIRMED or CANCELLED, order-status tells notification-service, which
+ * emails the customer.
+ * <p>
+ * Metric {@code orders{event=placed|confirmed|rejected|declined|cancelled}} counts the orders through
+ * these steps (rejected: no stock; declined: payment failed; cancelled: by the customer).
  */
 @Service
 @RequiredArgsConstructor
@@ -66,9 +77,10 @@ public class OrderService {
     private final Outbox outbox;
     private final MeterRegistry meters;
 
+    /** @param email the customer's address for notifications; may be null */
     @Transactional
-    public OrderResponse placeOrder(String userId, OrderRequest orderRequest) {
-        return place(userId, orderRequest, false);
+    public OrderResponse placeOrder(String userId, String email, OrderRequest orderRequest) {
+        return place(userId, email, orderRequest, false);
     }
 
     /**
@@ -81,7 +93,7 @@ public class OrderService {
      * @throws InvalidOrderException if the cart is empty or has more lines than an order may
      */
     @Transactional
-    public OrderResponse checkout(String userId) {
+    public OrderResponse checkout(String userId, String email) {
         CartResponse cart = cartServiceClient.getCart();
         List<CartResponse.Item> items = cart.items() != null ? cart.items() : List.of();
         if (items.isEmpty()) {
@@ -93,10 +105,10 @@ public class OrderService {
         OrderRequest request = new OrderRequest(items.stream()
                 .map(i -> new OrderLineItemsDto(i.skuCode(), i.quantity()))
                 .toList());
-        return place(userId, request, true);
+        return place(userId, email, request, true);
     }
 
-    private OrderResponse place(String userId, OrderRequest orderRequest, boolean fromCart) {
+    private OrderResponse place(String userId, String email, OrderRequest orderRequest, boolean fromCart) {
         // Prices are taken from product-service, never from the client. SKUs are matched without
         // regard to case (as the databases do) and the order uses each product's own spelling.
         List<String> requestedSkus = orderRequest.getOrderLineItemsDtoList().stream()
@@ -146,6 +158,7 @@ public class OrderService {
         Order order = orderRepository.save(Order.builder()
                 .orderNumber(UUID.randomUUID().toString())
                 .userId(userId)
+                .userEmail(email)
                 .status(OrderStatus.PENDING)
                 .orderDate(LocalDateTime.now())
                 .totalAmount(total)
@@ -161,9 +174,13 @@ public class OrderService {
     }
 
     /**
-     * The owner cancels a PENDING or CONFIRMED order. The order row is locked, so a stock reply
-     * arriving at the same moment either lands first (and the cancellation then releases the
-     * stock it reserved) or finds the order cancelled and is ignored.
+     * The owner cancels an order that is not cancelled yet. The order row is locked, so a saga reply
+     * arriving at the same moment either lands first (and the cancellation then undoes what it did)
+     * or finds the order cancelled and is ignored.
+     * <p>
+     * order-cancelled tells inventory-service to put the reserved stock back and payment-service to
+     * refund a captured payment. Each handles every case: a payment requested but not yet processed
+     * is never charged, since payment-service records the cancellation first.
      *
      * @throws NotFoundException if the order does not exist or belongs to someone else
      * @throws ConflictException if the order is already cancelled
@@ -183,6 +200,7 @@ public class OrderService {
         order.setStatusReason(CANCELLED_BY_CUSTOMER);
         outbox.add(KafkaTopicConfig.ORDER_EVENTS_TOPIC, orderNumber, OrderCancelledEvent.TYPE,
                 new OrderCancelledEvent(orderNumber, items(order)));
+        announceStatus(order);
         count("cancelled");
         return OrderResponse.from(order);
     }
@@ -208,34 +226,78 @@ public class OrderService {
                 .orElseThrow(() -> new NotFoundException("Order not found"));
     }
 
+    /** Stock reserved: the order waits for its payment, which is requested now. */
     @Transactional
-    public void confirm(String orderNumber) {
-        transition(orderNumber, OrderStatus.CONFIRMED, null);
+    public void stockReserved(String orderNumber) {
+        Order order = transition(orderNumber, OrderStatus.PENDING, OrderStatus.AWAITING_PAYMENT, null);
+        if (order != null) {
+            outbox.add(KafkaTopicConfig.PAYMENT_REQUESTS_TOPIC, orderNumber, PaymentRequestedEvent.TYPE,
+                    new PaymentRequestedEvent(orderNumber, order.getUserId(), order.getTotalAmount()));
+        }
     }
 
+    /** No stock reserved: nothing to undo, the order is cancelled. */
     @Transactional
-    public void cancel(String orderNumber, String reason) {
-        transition(orderNumber, OrderStatus.CANCELLED, reason);
+    public void stockRejected(String orderNumber, String reason) {
+        Order order = transition(orderNumber, OrderStatus.PENDING, OrderStatus.CANCELLED, reason);
+        if (order != null) {
+            announceStatus(order);
+            count("rejected");
+        }
+    }
+
+    /** Paid: the order is confirmed. */
+    @Transactional
+    public void paymentCompleted(String orderNumber) {
+        Order order = transition(orderNumber, OrderStatus.AWAITING_PAYMENT, OrderStatus.CONFIRMED, null);
+        if (order != null) {
+            announceStatus(order);
+            count("confirmed");
+        }
     }
 
     /**
-     * Idempotent: only a PENDING order changes state, so redelivered replies, and replies for an
-     * order the customer has cancelled meanwhile, are ignored. Locked like {@link #cancelByCustomer}.
+     * Not paid: the order is cancelled and order-cancelled sent, so inventory-service puts the reserved
+     * stock back. payment-service charged nothing, so there is nothing to refund.
      */
-    private void transition(String orderNumber, OrderStatus target, String reason) {
+    @Transactional
+    public void paymentFailed(String orderNumber, String reason) {
+        Order order = transition(orderNumber, OrderStatus.AWAITING_PAYMENT, OrderStatus.CANCELLED, reason);
+        if (order != null) {
+            outbox.add(KafkaTopicConfig.ORDER_EVENTS_TOPIC, orderNumber, OrderCancelledEvent.TYPE,
+                    new OrderCancelledEvent(orderNumber, items(order)));
+            announceStatus(order);
+            count("declined");
+        }
+    }
+
+    /**
+     * Moves the order from {@code from} to {@code to}, under the row lock. Idempotent: an order in any
+     * other state is left alone, so redelivered replies, and replies for an order the customer has
+     * cancelled meanwhile, are ignored.
+     *
+     * @return the order if it moved, null if the reply was ignored
+     */
+    private Order transition(String orderNumber, OrderStatus from, OrderStatus to, String reason) {
         Order order = orderRepository.lockByOrderNumber(orderNumber).orElse(null);
         if (order == null) {
-            log.warn("Stock reservation result for unknown order {}", orderNumber);
-            return;
+            log.warn("Saga reply for unknown order {}", orderNumber);
+            return null;
         }
-        if (order.getStatus() != OrderStatus.PENDING) {
-            log.info("Order {} already {}, ignoring {}", orderNumber, order.getStatus(), target);
-            return;
+        if (order.getStatus() != from) {
+            log.info("Order {} is {}, ignoring the move to {}", orderNumber, order.getStatus(), to);
+            return null;
         }
-        order.setStatus(target);
+        order.setStatus(to);
         order.setStatusReason(reason);
-        count(target == OrderStatus.CONFIRMED ? "confirmed" : "rejected");
-        log.info("Order {} -> {}{}", orderNumber, target, reason != null ? " (" + reason + ")" : "");
+        log.info("Order {} {} -> {}{}", orderNumber, from, to, reason != null ? " (" + reason + ")" : "");
+        return order;
+    }
+
+    /** Tells notification-service that the order reached a final state (CONFIRMED or CANCELLED). */
+    private void announceStatus(Order order) {
+        outbox.add(KafkaTopicConfig.ORDER_STATUS_TOPIC, order.getOrderNumber(), OrderStatusChangedEvent.TYPE,
+                OrderStatusChangedEvent.of(order));
     }
 
     private void count(String event) {

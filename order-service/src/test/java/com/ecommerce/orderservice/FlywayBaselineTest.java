@@ -83,7 +83,8 @@ class FlywayBaselineTest {
                         tuple("1", "BASELINE", true),
                         tuple("2", "SQL", true),
                         tuple("3", "SQL", true),
-                        tuple("4", "SQL", true));
+                        tuple("4", "SQL", true),
+                        tuple("5", "SQL", true));
     }
 
     @Test
@@ -99,5 +100,11 @@ class FlywayBaselineTest {
     void existingDataIsKept() {
         assertThat(jdbc.queryForObject("select user_id from t_orders where order_number = 'before-flyway'", String.class))
                 .isEqualTo("42");
+    }
+
+    @Test
+    void ordersFromBeforeTheEmailColumnHaveNoAddress() {
+        assertThat(jdbc.queryForObject("select user_email from t_orders where order_number = 'before-flyway'", String.class))
+                .isNull();
     }
 }

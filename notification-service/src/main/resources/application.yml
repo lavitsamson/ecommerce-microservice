@@ -1,0 +1,75 @@
+server:
+  port: ${SERVER_PORT:8087}
+
+spring:
+  application:
+    name: notification-service
+  config:
+    # Local secrets (DB_PASSWORD, ...) from a git-ignored .env file, if present.
+    import: optional:file:.env[.properties],optional:file:../.env[.properties]
+  datasource:
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/ecommerce_notification_db?createDatabaseIfNotExist=true
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:}
+  # The schema comes from the Flyway migrations in db/migration; Hibernate only checks that it
+  # matches the entities and refuses to start otherwise.
+  flyway:
+    baseline-on-migrate: true
+    baseline-version: 1
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    show-sql: ${SHOW_SQL:false}
+    open-in-view: false
+  # Outgoing mail. Under Compose this is Mailpit, which catches every message and shows it in a web
+  # inbox (http://localhost:8025) instead of delivering it.
+  mail:
+    host: ${MAIL_HOST:localhost}
+    port: ${MAIL_PORT:1025}
+    username: ${MAIL_USERNAME:}
+    password: ${MAIL_PASSWORD:}
+    properties:
+      "[mail.smtp.connectiontimeout]": 5000
+      "[mail.smtp.timeout]": 5000
+      "[mail.smtp.writetimeout]": 5000
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    # Spans for every Kafka receive; the trace context travels in the message headers.
+    listener:
+      observation-enabled: true
+    consumer:
+      group-id: notification-group
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      # ErrorHandlingDeserializer stops a malformed message from blocking the partition forever.
+      value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
+      properties:
+        "[spring.deserializer.value.delegate.class]": org.springframework.kafka.support.serializer.JacksonJsonDeserializer
+        "[spring.json.trusted.packages]": com.ecommerce.notificationservice.event
+        # Logical type id sent by order-service -> local class.
+        "[spring.json.type.mapping]": orderStatusChanged:com.ecommerce.notificationservice.event.OrderStatusChangedEvent
+
+notification:
+  # The sender of every email.
+  from: ${MAIL_FROM:orders@shop.example}
+  # A message whose email cannot be sent is retried this often, then logged and skipped (KafkaConfig).
+  retry-interval-ms: ${NOTIFICATION_RETRY_INTERVAL_MS:5000}
+  retries: ${NOTIFICATION_RETRIES:12}
+
+# Observability: traces to Zipkin (trace and span ids are also in every log line) and metrics for
+# Prometheus at /actuator/prometheus. See "Observability" in the README.
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  metrics:
+    tags:
+      application: ${spring.application.name}
+  tracing:
+    sampling:
+      probability: ${TRACING_SAMPLING_PROBABILITY:1.0}
+    export:
+      enabled: ${TRACING_EXPORT_ENABLED:true}
+      zipkin:
+        endpoint: ${ZIPKIN_ENDPOINT:http://localhost:9411/api/v2/spans}

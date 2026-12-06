@@ -53,6 +53,10 @@ spring:
               uri: lb://ORDER-SERVICE
               predicates:
                 - Path=/api/order/**
+            - id: payment-service
+              uri: lb://PAYMENT-SERVICE
+              predicates:
+                - Path=/api/payments/**
             # OpenAPI descriptions: /api-docs/<service> -> that service's /v3/api-docs (public, GET).
             - id: auth-service-api-docs
               uri: lb://AUTH-SERVICE
@@ -84,6 +88,12 @@ spring:
                 - Path=/api-docs/order-service
               filters:
                 - SetPath=/v3/api-docs
+            - id: payment-service-api-docs
+              uri: lb://PAYMENT-SERVICE
+              predicates:
+                - Path=/api-docs/payment-service
+              filters:
+                - SetPath=/v3/api-docs
 
 # Swagger UI at /swagger-ui.html, with one entry per service (loaded through the routes above).
 springdoc:
@@ -101,6 +111,8 @@ springdoc:
         url: /api-docs/cart-service
       - name: order-service
         url: /api-docs/order-service
+      - name: payment-service
+        url: /api-docs/payment-service
     # Keeps the token entered under "Authorize" when the page is reloaded.
     persist-authorization: true
 

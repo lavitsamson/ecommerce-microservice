@@ -5,8 +5,8 @@
 # Only the API gateway is published to the network. Everything else, including Eureka, MySQL and
 # Kafka, sits on the "backend" network, which is internal: not reachable from the host and without
 # internet access. The services trust the gateway's X-User-* headers, and this isolation is what
-# makes that safe. The observability UIs (Zipkin, Prometheus, Grafana) are published on 127.0.0.1
-# only, so they are reachable from this machine but not from the network.
+# makes that safe. The observability UIs (Zipkin, Prometheus, Grafana) and Mailpit's inbox are
+# published on 127.0.0.1 only, so they are reachable from this machine but not from the network.
 
 name: ecommerce
 
@@ -32,6 +32,21 @@ x-db-env: &db-env
   DB_HOST: mysql
   DB_PORT: 3306
 
+# The root password and one password per service user, for mysql-init.
+x-db-passwords: &db-passwords
+  MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env}
+  AUTH_DB_PASSWORD: ${AUTH_DB_PASSWORD:?set AUTH_DB_PASSWORD in .env}
+  PRODUCT_DB_PASSWORD: ${PRODUCT_DB_PASSWORD:?set PRODUCT_DB_PASSWORD in .env}
+  INVENTORY_DB_PASSWORD: ${INVENTORY_DB_PASSWORD:?set INVENTORY_DB_PASSWORD in .env}
+  CART_DB_PASSWORD: ${CART_DB_PASSWORD:?set CART_DB_PASSWORD in .env}
+  ORDER_DB_PASSWORD: ${ORDER_DB_PASSWORD:?set ORDER_DB_PASSWORD in .env}
+  PAYMENT_DB_PASSWORD: ${PAYMENT_DB_PASSWORD:?set PAYMENT_DB_PASSWORD in .env}
+  NOTIFICATION_DB_PASSWORD: ${NOTIFICATION_DB_PASSWORD:?set NOTIFICATION_DB_PASSWORD in .env}
+
+# A service with its own database starts once mysql-init has created it.
+x-db-ready: &db-ready
+  condition: service_completed_successfully
+
 # Every service sends its spans to Zipkin.
 x-observability-env: &observability-env
   ZIPKIN_ENDPOINT: http://zipkin:9411/api/v2/spans
@@ -46,19 +61,30 @@ services:
     mem_limit: 1g
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env}
-      AUTH_DB_PASSWORD: ${AUTH_DB_PASSWORD:?set AUTH_DB_PASSWORD in .env}
-      PRODUCT_DB_PASSWORD: ${PRODUCT_DB_PASSWORD:?set PRODUCT_DB_PASSWORD in .env}
-      INVENTORY_DB_PASSWORD: ${INVENTORY_DB_PASSWORD:?set INVENTORY_DB_PASSWORD in .env}
-      CART_DB_PASSWORD: ${CART_DB_PASSWORD:?set CART_DB_PASSWORD in .env}
-      ORDER_DB_PASSWORD: ${ORDER_DB_PASSWORD:?set ORDER_DB_PASSWORD in .env}
     volumes:
       - mysql-data:/var/lib/mysql
-      - ./docker/mysql/init:/docker-entrypoint-initdb.d:ro
     healthcheck:
       <<: *healthcheck
-      # TCP, not the socket: during first-time init MySQL runs a temporary server without
-      # networking, so this only succeeds once the init scripts have finished.
+      # TCP, not the socket: during first-time initialisation MySQL runs a temporary server without
+      # networking, so this only succeeds once the real server is up.
       test: ["CMD-SHELL", "mysqladmin ping --protocol=tcp -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+
+  # Creates each service's database and user, then exits. It runs on every "up" (it is idempotent),
+  # not only when the volume is new, so a service added later also gets its database on an existing
+  # volume. The services with a database wait for it to finish.
+  mysql-init:
+    image: mysql:8.4
+    restart: "no"
+    networks: [backend]
+    mem_limit: 256m
+    environment:
+      <<: *db-passwords
+      MYSQL_HOST: mysql
+    volumes:
+      - ./docker/mysql/init:/init:ro
+    entrypoint: ["bash", "/init/01-databases.sh"]
+    depends_on:
+      mysql: { condition: service_healthy }
 
   kafka:
     image: apache/kafka:3.9.2
@@ -103,6 +129,21 @@ services:
       # the container is on two networks (two addresses).
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9411/health"]
 
+  # Catches every email the shop sends (SMTP on 1025, backend only) and shows it in a web inbox:
+  # http://localhost:8025. Nothing is delivered to real addresses. Kept in memory only.
+  mailpit:
+    image: axllent/mailpit:v1.34.0
+    restart: unless-stopped
+    networks: [backend, edge]
+    ports:
+      - "127.0.0.1:${MAILPIT_PORT:-8025}:8025"
+    mem_limit: 128m
+    environment:
+      MP_MAX_MESSAGES: 5000
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "/mailpit", "readyz"]
+
   eureka-server:
     <<: *java-service
     build: { context: ., args: { SERVICE: eureka-server } }
@@ -129,7 +170,7 @@ services:
       ADMIN_EMAIL: ${ADMIN_EMAIL:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
     depends_on:
-      mysql: { condition: service_healthy }
+      mysql-init: *db-ready
       eureka-server: { condition: service_healthy }
     healthcheck:
       <<: *healthcheck
@@ -146,7 +187,7 @@ services:
       JWT_SECRET: ${JWT_SECRET}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
     depends_on:
-      mysql: { condition: service_healthy }
+      mysql-init: *db-ready
       kafka: { condition: service_healthy }
       eureka-server: { condition: service_healthy }
     healthcheck:
@@ -164,7 +205,7 @@ services:
       JWT_SECRET: ${JWT_SECRET}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
     depends_on:
-      mysql: { condition: service_healthy }
+      mysql-init: *db-ready
       kafka: { condition: service_healthy }
       eureka-server: { condition: service_healthy }
     healthcheck:
@@ -182,7 +223,7 @@ services:
       JWT_SECRET: ${JWT_SECRET}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
     depends_on:
-      mysql: { condition: service_healthy }
+      mysql-init: *db-ready
       kafka: { condition: service_healthy }
       eureka-server: { condition: service_healthy }
     healthcheck:
@@ -200,12 +241,53 @@ services:
       JWT_SECRET: ${JWT_SECRET}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
     depends_on:
-      mysql: { condition: service_healthy }
+      mysql-init: *db-ready
       kafka: { condition: service_healthy }
       eureka-server: { condition: service_healthy }
     healthcheck:
       <<: *healthcheck
       test: ["CMD", "wget", "-qO-", "http://localhost:8085/actuator/health"]
+
+  payment-service:
+    <<: *java-service
+    build: { context: ., args: { SERVICE: payment-service } }
+    image: ecommerce/payment-service
+    environment:
+      <<: [*eureka-env, *db-env, *observability-env]
+      DB_USERNAME: payment_service
+      DB_PASSWORD: ${PAYMENT_DB_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      # The simulated payment provider declines larger amounts.
+      PAYMENT_DECLINE_ABOVE: ${PAYMENT_DECLINE_ABOVE:-10000.00}
+    depends_on:
+      mysql-init: *db-ready
+      kafka: { condition: service_healthy }
+      eureka-server: { condition: service_healthy }
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "wget", "-qO-", "http://localhost:8086/actuator/health"]
+
+  # No API (nothing calls it, so it does not register with Eureka): it only consumes order-status.
+  notification-service:
+    <<: *java-service
+    build: { context: ., args: { SERVICE: notification-service } }
+    image: ecommerce/notification-service
+    environment:
+      <<: [*db-env, *observability-env]
+      DB_USERNAME: notification_service
+      DB_PASSWORD: ${NOTIFICATION_DB_PASSWORD}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      MAIL_HOST: mailpit
+      MAIL_PORT: 1025
+      MAIL_FROM: ${MAIL_FROM:-orders@shop.example}
+    depends_on:
+      mysql-init: *db-ready
+      kafka: { condition: service_healthy }
+      mailpit: { condition: service_healthy }
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "wget", "-qO-", "http://localhost:8087/actuator/health"]
 
   # ---------------------------------------------------------------- edge
   api-gateway:
@@ -227,6 +309,7 @@ services:
       inventory-service: { condition: service_healthy }
       order-service: { condition: service_healthy }
       cart-service: { condition: service_healthy }
+      payment-service: { condition: service_healthy }
     healthcheck:
       <<: *healthcheck
       # Actuator listens on the unpublished management port (8090), not on the public 8080.
