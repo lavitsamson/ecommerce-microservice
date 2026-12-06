@@ -33,8 +33,7 @@ check() { # name expected actual
 }
 code() { curl -s -D "$TMP/headers" -o "$TMP/body" -w '%{http_code}' "$@"; }
 body() { cat "$TMP/body"; }
-header() { grep -i "^$1:" "$TMP/headers" | head -1 | cut -d' ' -f2 | tr -d '
-'; }
+header() { grep -i "^$1:" "$TMP/headers" | head -1 | cut -d' ' -f2 | tr -d '\r'; }
 json() { "$PY" -c "import sys,json; d=json.load(sys.stdin); print($1)"; }
 login() { curl -s -H "$J" -d "{\"email\":\"$1\",\"password\":\"$2\"}" "$G/api/users/login" | json 'd["token"]'; }
 # Prints the output of a command once it equals the expected value, or its last output after ~20 s.
