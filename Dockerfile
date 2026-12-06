@@ -46,6 +46,11 @@ RUN java -Djarmode=tools -jar /app.jar extract --layers --launcher --destination
 
 # ---- runtime: JRE only, non-root -----------------------------------------------------------
 FROM eclipse-temurin:21-jre-alpine
+# Alpine's security fixes reach its package repository before the Temurin image is rebuilt with
+# them (e.g. OpenSSL and busybox in December 2026), so apply them at build time. CI builds without a
+# layer cache, so every CI image gets the current ones; locally, "docker compose build --no-cache"
+# (or --pull) refreshes this layer.
+RUN apk upgrade --no-cache
 RUN addgroup -S app && adduser -S -G app app
 WORKDIR /app
 

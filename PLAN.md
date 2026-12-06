@@ -161,6 +161,7 @@ Phases are ordered so that each one leaves the system in a runnable state. Do no
   - Trivy fails the build on fixable CRITICAL CVEs; accepted exceptions are in `.trivyignore`, with reasons and expiry dates
   - gitleaks
 - [x] First Trivy run found CRITICAL/HIGH CVEs in every image (Tomcat, Netty, Jackson, Bouncy Castle, FreeMarker, httpcore5, Guava, lz4, snappy). Fixed with same-minor patch overrides in the root `pom.xml`, and verified by the E2E run. Now 0 CRITICAL / 0 HIGH (with 3 documented exceptions).
+- [x] The runtime image runs `apk upgrade` (2026-12-06): Alpine publishes security fixes before the Temurin image is rebuilt with them. Trivy had reported 9 fixable HIGH CVEs in every image, all in the base image's OS packages (OpenSSL 3.5.9, busybox 1.37.0-r31).
 - [x] `mvnw` is now committed as executable (it was `100644`, which breaks `./mvnw` on Linux runners).
 - [x] Branch protection on `main`: the `Build and test`, `Docker images, end-to-end test, image scan` and `Secret scan` checks are required; no force pushes or deletions. Admins are not enforced, so the owner can still push directly.
 - [x] First runs on GitHub found two issues invisible locally, both fixed: parallel image builds raced while unpacking Maven into the shared cache (Maven now comes from a shared image layer), and gitleaks flagged the dummy test JWT secret (allowlisted in `.gitleaksignore`). CodeQL flagged a possible int overflow in the cart quantity check (fixed) and disabled CSRF in auth-service (expected: stateless JWT API without cookies).
