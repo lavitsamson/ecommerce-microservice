@@ -4,7 +4,7 @@ A microservice-based e-commerce backend built with Java 21, Spring Boot 4.2 and 
 Each business capability runs as its own service with its own MySQL database (database-per-service).
 Clients talk only to the API gateway. Services find each other through Eureka, call each other synchronously with OpenFeign, and publish events to each other asynchronously through Kafka.
 
-> Status: work in progress. See [PLAN.md](PLAN.md) for the improvement roadmap (Phases 0–4 and 7 done).
+> Status: complete. Every phase of the improvement roadmap in [PLAN.md](PLAN.md) is done (Phases 0–8). Continuous deployment is out of scope: the project is built and tested in CI but not deployed anywhere.
 
 ## Architecture
 
@@ -309,8 +309,14 @@ curl -H "$A" "$G/api/payments/<orderNumber>"                    # CAPTURED 998.0
 
 ## Known limitations
 
-These are being addressed. See [PLAN.md](PLAN.md):
+Deliberate limits of a development stack, not open work:
 
+- **Not deployed.** CI builds, tests and scans everything, but there is no continuous deployment (see [PLAN.md](PLAN.md)).
+- **Single nodes.** One Kafka broker, one MySQL server, one Eureka server and one Config Server, each without replicas. Losing one stops the parts of the system that depend on it until it is back.
+- **Simulated payments.** payment-service approves every amount up to `PAYMENT_DECLINE_ABOVE` and declines larger ones; no real payment provider is connected.
+- **Emails stay local.** Under Compose they go to Mailpit, not to real addresses.
+- **Configuration changes need a restart.** Services read `config-repo/` at startup; there is no live refresh.
+- **Traces are in memory.** Zipkin keeps the last 100,000 spans and loses them on restart.
 
 ## Database schema
 
