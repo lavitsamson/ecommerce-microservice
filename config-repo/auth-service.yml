@@ -1,0 +1,17 @@
+# auth-service: users, login and token issuing. Shared settings: application.yml.
+
+spring:
+  datasource:
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/ecommerce_auth_db?createDatabaseIfNotExist=true
+
+jwt:
+  expiration: ${JWT_EXPIRATION:PT1H}
+
+app:
+  # Optional bootstrap admin account, created on startup if missing.
+  admin:
+    email: ${ADMIN_EMAIL:}
+    password: ${ADMIN_PASSWORD:}
+  login:
+    max-attempts: ${LOGIN_MAX_ATTEMPTS:5}
+    lock-duration: ${LOGIN_LOCK_DURATION:PT15M}

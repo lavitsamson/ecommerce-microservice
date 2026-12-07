@@ -1,0 +1,14 @@
+# inventory-service: stock per product, reserved and released by the order saga.
+# Shared settings (database, Kafka, outbox): application.yml.
+
+spring:
+  datasource:
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/ecommerce_inventory_db?createDatabaseIfNotExist=true
+  kafka:
+    # Produces stockReserved and stockRejected through its outbox.
+    consumer:
+      group-id: inventory-group
+      properties:
+        "[spring.json.trusted.packages]": com.ecommerce.inventoryservice.event
+        # Logical type ids sent by product-service and order-service -> local classes.
+        "[spring.json.type.mapping]": productCreated:com.ecommerce.inventoryservice.event.ProductCreatedEvent,productDeleted:com.ecommerce.inventoryservice.event.ProductDeletedEvent,orderPlaced:com.ecommerce.inventoryservice.event.OrderPlacedEvent,orderCancelled:com.ecommerce.inventoryservice.event.OrderCancelledEvent

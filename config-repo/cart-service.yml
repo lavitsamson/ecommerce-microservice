@@ -1,0 +1,27 @@
+# cart-service: shopping carts, emptied on checkout. Shared settings (database, Kafka): application.yml.
+
+spring:
+  datasource:
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/ecommerce_cart_db?createDatabaseIfNotExist=true
+  kafka:
+    consumer:
+      group-id: cart-group
+      properties:
+        "[spring.json.trusted.packages]": com.ecommerce.cartservice.event
+        # Logical type ids sent by order-service -> local classes (both types share the topic).
+        "[spring.json.type.mapping]": orderPlaced:com.ecommerce.cartservice.event.OrderPlacedEvent,orderCancelled:com.ecommerce.cartservice.event.OrderCancelledEvent
+  cloud:
+    openfeign:
+      # One Resilience4j circuit breaker per Feign client method (settings: ResilienceConfig).
+      circuitbreaker:
+        enabled: true
+      client:
+        config:
+          default:
+            connect-timeout: ${FEIGN_CONNECT_TIMEOUT_MS:2000}
+            read-timeout: ${FEIGN_READ_TIMEOUT_MS:3000}
+    circuitbreaker:
+      resilience4j:
+        # The Feign read timeout is the only timeout, and calls stay on the request thread.
+        disable-time-limiter: true
+        disable-thread-pool: true

@@ -1,0 +1,13 @@
+# product-service: the catalogue. Shared settings (database, Kafka producer, outbox): application.yml.
+# Produces productCreated and productDeleted on product-events through its outbox.
+
+spring:
+  datasource:
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/ecommerce_product_db?createDatabaseIfNotExist=true
+
+# Caches for catalogue reads (see CacheConfig): entries expire after the TTL at the latest, and are
+# removed as soon as the product changes.
+product:
+  cache:
+    ttl: ${PRODUCT_CACHE_TTL:60s}
+    max-size: ${PRODUCT_CACHE_MAX_SIZE:10000}

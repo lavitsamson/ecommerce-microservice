@@ -1,0 +1,122 @@
+# api-gateway: the only public entry point. Routes, CORS and Swagger UI. Shared settings
+# (JWT secret, observability, Eureka): application.yml.
+
+spring:
+  # Carries the trace context through Reactor's operators, so gateway log lines show trace ids too.
+  reactor:
+    context-propagation: auto
+  cloud:
+    gateway:
+      server:
+        webflux:
+          # Upper bound for every proxied request (answered with 504). Longer than the slowest
+          # chain behind it: an order makes two downstream calls with a 3 s read timeout each.
+          httpclient:
+            connect-timeout: ${GATEWAY_CONNECT_TIMEOUT_MS:2000}
+            response-timeout: ${GATEWAY_RESPONSE_TIMEOUT:10s}
+          # Only the explicit routes below are exposed (no /<service-id>/** auto-routes).
+          discovery:
+            locator:
+              enabled: false
+          globalcors:
+            cors-configurations:
+              "[/**]":
+                allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:5173}
+                allowed-methods: GET,POST,PUT,PATCH,DELETE,OPTIONS
+                allowed-headers: Authorization,Content-Type
+                # Lets browser clients read the trace id of their request.
+                exposed-headers: X-Trace-Id
+                max-age: 3600
+          routes:
+            - id: auth-service
+              uri: lb://AUTH-SERVICE
+              predicates:
+                - Path=/api/users/**
+            - id: product-service
+              uri: lb://PRODUCT-SERVICE
+              predicates:
+                - Path=/api/products/**
+            - id: inventory-service
+              uri: lb://INVENTORY-SERVICE
+              predicates:
+                - Path=/api/inventory/**
+            - id: cart-service
+              uri: lb://CART-SERVICE
+              predicates:
+                - Path=/api/cart/**
+            - id: order-service
+              uri: lb://ORDER-SERVICE
+              predicates:
+                - Path=/api/order/**
+            - id: payment-service
+              uri: lb://PAYMENT-SERVICE
+              predicates:
+                - Path=/api/payments/**
+            # OpenAPI descriptions: /api-docs/<service> -> that service's /v3/api-docs (public, GET).
+            - id: auth-service-api-docs
+              uri: lb://AUTH-SERVICE
+              predicates:
+                - Path=/api-docs/auth-service
+              filters:
+                - SetPath=/v3/api-docs
+            - id: product-service-api-docs
+              uri: lb://PRODUCT-SERVICE
+              predicates:
+                - Path=/api-docs/product-service
+              filters:
+                - SetPath=/v3/api-docs
+            - id: inventory-service-api-docs
+              uri: lb://INVENTORY-SERVICE
+              predicates:
+                - Path=/api-docs/inventory-service
+              filters:
+                - SetPath=/v3/api-docs
+            - id: cart-service-api-docs
+              uri: lb://CART-SERVICE
+              predicates:
+                - Path=/api-docs/cart-service
+              filters:
+                - SetPath=/v3/api-docs
+            - id: order-service-api-docs
+              uri: lb://ORDER-SERVICE
+              predicates:
+                - Path=/api-docs/order-service
+              filters:
+                - SetPath=/v3/api-docs
+            - id: payment-service-api-docs
+              uri: lb://PAYMENT-SERVICE
+              predicates:
+                - Path=/api-docs/payment-service
+              filters:
+                - SetPath=/v3/api-docs
+
+# Swagger UI at /swagger-ui.html, with one entry per service (loaded through the routes above).
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+    urls-primary-name: product-service
+    urls:
+      - name: auth-service
+        url: /api-docs/auth-service
+      - name: product-service
+        url: /api-docs/product-service
+      - name: inventory-service
+        url: /api-docs/inventory-service
+      - name: cart-service
+        url: /api-docs/cart-service
+      - name: order-service
+        url: /api-docs/order-service
+      - name: payment-service
+        url: /api-docs/payment-service
+    # Keeps the token entered under "Authorize" when the page is reloaded.
+    persist-authorization: true
+
+management:
+  # Actuator on its own port, which Compose does not publish: the gateway's port 8080 is public, and
+  # metrics are not for the internet.
+  server:
+    port: ${MANAGEMENT_PORT:8090}
+
+eureka:
+  instance:
+    instance-id: ${spring.application.name}:${random.value}

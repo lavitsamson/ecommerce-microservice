@@ -51,6 +51,13 @@ x-db-ready: &db-ready
 x-observability-env: &observability-env
   ZIPKIN_ENDPOINT: http://zipkin:9411/api/v2/spans
 
+# Every service but Eureka reads its configuration from the Config Server at startup.
+x-config-env: &config-env
+  CONFIG_SERVER_URL: http://config-server:8888
+
+x-config-ready: &config-ready
+  condition: service_healthy
+
 services:
 
   # ---------------------------------------------------------------- infrastructure
@@ -156,13 +163,28 @@ services:
       <<: *healthcheck
       test: ["CMD", "wget", "-qO-", "http://localhost:8761/actuator/health"]
 
+  # Serves config-repo/ (mounted read-only) to every service. After editing a file there, restart the
+  # services that use it: docker compose restart <service>. The server itself needs no restart.
+  config-server:
+    <<: *java-service
+    build: { context: ., args: { SERVICE: config-server } }
+    image: ecommerce/config-server
+    mem_limit: 384m
+    environment:
+      CONFIG_REPO: file:/config-repo/
+    volumes:
+      - ./config-repo:/config-repo:ro
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "wget", "-qO-", "http://localhost:8888/actuator/health"]
+
   # ---------------------------------------------------------------- services
   auth-service:
     <<: *java-service
     build: { context: ., args: { SERVICE: auth-service } }
     image: ecommerce/auth-service
     environment:
-      <<: [*eureka-env, *db-env, *observability-env]
+      <<: [*eureka-env, *db-env, *observability-env, *config-env]
       DB_USERNAME: auth_service
       DB_PASSWORD: ${AUTH_DB_PASSWORD}
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
@@ -170,6 +192,7 @@ services:
       ADMIN_EMAIL: ${ADMIN_EMAIL:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
     depends_on:
+      config-server: *config-ready
       mysql-init: *db-ready
       eureka-server: { condition: service_healthy }
     healthcheck:
@@ -181,12 +204,13 @@ services:
     build: { context: ., args: { SERVICE: product-service } }
     image: ecommerce/product-service
     environment:
-      <<: [*eureka-env, *db-env, *observability-env]
+      <<: [*eureka-env, *db-env, *observability-env, *config-env]
       DB_USERNAME: product_service
       DB_PASSWORD: ${PRODUCT_DB_PASSWORD}
       JWT_SECRET: ${JWT_SECRET}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
     depends_on:
+      config-server: *config-ready
       mysql-init: *db-ready
       kafka: { condition: service_healthy }
       eureka-server: { condition: service_healthy }
@@ -199,12 +223,13 @@ services:
     build: { context: ., args: { SERVICE: inventory-service } }
     image: ecommerce/inventory-service
     environment:
-      <<: [*eureka-env, *db-env, *observability-env]
+      <<: [*eureka-env, *db-env, *observability-env, *config-env]
       DB_USERNAME: inventory_service
       DB_PASSWORD: ${INVENTORY_DB_PASSWORD}
       JWT_SECRET: ${JWT_SECRET}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
     depends_on:
+      config-server: *config-ready
       mysql-init: *db-ready
       kafka: { condition: service_healthy }
       eureka-server: { condition: service_healthy }
@@ -217,12 +242,13 @@ services:
     build: { context: ., args: { SERVICE: order-service } }
     image: ecommerce/order-service
     environment:
-      <<: [*eureka-env, *db-env, *observability-env]
+      <<: [*eureka-env, *db-env, *observability-env, *config-env]
       DB_USERNAME: order_service
       DB_PASSWORD: ${ORDER_DB_PASSWORD}
       JWT_SECRET: ${JWT_SECRET}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
     depends_on:
+      config-server: *config-ready
       mysql-init: *db-ready
       kafka: { condition: service_healthy }
       eureka-server: { condition: service_healthy }
@@ -235,12 +261,13 @@ services:
     build: { context: ., args: { SERVICE: cart-service } }
     image: ecommerce/cart-service
     environment:
-      <<: [*eureka-env, *db-env, *observability-env]
+      <<: [*eureka-env, *db-env, *observability-env, *config-env]
       DB_USERNAME: cart_service
       DB_PASSWORD: ${CART_DB_PASSWORD}
       JWT_SECRET: ${JWT_SECRET}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
     depends_on:
+      config-server: *config-ready
       mysql-init: *db-ready
       kafka: { condition: service_healthy }
       eureka-server: { condition: service_healthy }
@@ -253,7 +280,7 @@ services:
     build: { context: ., args: { SERVICE: payment-service } }
     image: ecommerce/payment-service
     environment:
-      <<: [*eureka-env, *db-env, *observability-env]
+      <<: [*eureka-env, *db-env, *observability-env, *config-env]
       DB_USERNAME: payment_service
       DB_PASSWORD: ${PAYMENT_DB_PASSWORD}
       JWT_SECRET: ${JWT_SECRET}
@@ -261,6 +288,7 @@ services:
       # The simulated payment provider declines larger amounts.
       PAYMENT_DECLINE_ABOVE: ${PAYMENT_DECLINE_ABOVE:-10000.00}
     depends_on:
+      config-server: *config-ready
       mysql-init: *db-ready
       kafka: { condition: service_healthy }
       eureka-server: { condition: service_healthy }
@@ -274,7 +302,7 @@ services:
     build: { context: ., args: { SERVICE: notification-service } }
     image: ecommerce/notification-service
     environment:
-      <<: [*db-env, *observability-env]
+      <<: [*db-env, *observability-env, *config-env]
       DB_USERNAME: notification_service
       DB_PASSWORD: ${NOTIFICATION_DB_PASSWORD}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
@@ -282,6 +310,7 @@ services:
       MAIL_PORT: 1025
       MAIL_FROM: ${MAIL_FROM:-orders@shop.example}
     depends_on:
+      config-server: *config-ready
       mysql-init: *db-ready
       kafka: { condition: service_healthy }
       mailpit: { condition: service_healthy }
@@ -298,11 +327,12 @@ services:
     ports:
       - "${GATEWAY_PORT:-8080}:8080"
     environment:
-      <<: [*eureka-env, *observability-env]
+      <<: [*eureka-env, *observability-env, *config-env]
       JWT_SECRET: ${JWT_SECRET}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:5173}
     # Started last, so that once "docker compose up --wait" returns the whole system is up.
     depends_on:
+      config-server: *config-ready
       eureka-server: { condition: service_healthy }
       auth-service: { condition: service_healthy }
       product-service: { condition: service_healthy }

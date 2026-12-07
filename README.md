@@ -29,11 +29,13 @@ Clients talk only to the API gateway. Services find each other through Eureka, c
          order     ── order-status ─────────────▶ notification :8087 ──SMTP──▶ Mailpit :8025
 
  eureka-server :8761  (service registry)
+ config-server :8888  (configuration of every service except Eureka, from config-repo/)
 ```
 
 | Service | Port | Database | Responsibility |
 |---|---|---|---|
 | eureka-server | 8761 | – | Service registry |
+| config-server | 8888 | – | Central configuration: serves [`config-repo/`](config-repo) to the other services at startup |
 | api-gateway | 8080 | – | Single entry point and routing |
 | auth-service | 8081 | `ecommerce_auth_db` | Register, login, issue JWT |
 | product-service | 8082 | `ecommerce_product_db` | Product catalogue (name, description, price); publishes `product-events` |
@@ -102,17 +104,17 @@ docker compose up -d --build --wait
 scripts/e2e-smoke.sh      # optional: end-to-end test of the whole system (needs curl + python3)
 ```
 
-The API is then at `http://localhost:8080` (change it with `GATEWAY_PORT`), and the shop's emails at http://localhost:8025. The first build downloads the Maven dependencies, and a cold start takes a few minutes while nine JVMs boot. `--wait` returns once every container reports healthy.
+The API is then at `http://localhost:8080` (change it with `GATEWAY_PORT`), and the shop's emails at http://localhost:8025. The first build downloads the Maven dependencies, and a cold start takes a few minutes while ten JVMs boot. `--wait` returns once every container reports healthy.
 
 | | |
 |---|---|
 | Images | One multi-stage [`Dockerfile`](Dockerfile) for all services (`--build-arg SERVICE=<module>`). It builds with the JDK and a cached Maven repository, then runs on `eclipse-temurin:21-jre-alpine` as a non-root user, from a layered jar. The heap is 75 % of the container limit |
-| Network | Only `api-gateway` publishes a port to the network. Everything else (services, Eureka, MySQL, Kafka) is on the `backend` network, which is `internal`: unreachable from the host and without internet access. The observability UIs (Zipkin, and with `--profile monitoring` Prometheus and Grafana) and Mailpit's inbox are published on `127.0.0.1` only |
+| Network | Only `api-gateway` publishes a port to the network. Everything else (services, Eureka, the Config Server, MySQL, Kafka) is on the `backend` network, which is `internal`: unreachable from the host and without internet access. The observability UIs (Zipkin, and with `--profile monitoring` Prometheus and Grafana) and Mailpit's inbox are published on `127.0.0.1` only |
 | MySQL | One container, with data in the `mysql-data` volume. The one-shot `mysql-init` container runs [a script](docker/mysql/init/01-databases.sh) on every `up` that creates the seven databases, each with its own user that can access only that database. It is idempotent, so a service added later gets its database on an existing volume too |
 | Kafka | Single node in KRaft mode (no ZooKeeper) |
 | Mail | Mailpit catches every email (see [Emails](#emails)) |
-| Startup order | `depends_on` with health checks (`/actuator/health`): MySQL → `mysql-init`, Kafka, Mailpit → Eureka → services → gateway |
-| Memory | 512 MB per service (Eureka 384 MB), 1 GB each for Kafka and MySQL, 384 MB for Zipkin, 128 MB for Mailpit. About 4.3 GB in use once running; the monitoring profile adds about 200 MB |
+| Startup order | `depends_on` with health checks (`/actuator/health`): MySQL → `mysql-init`, Kafka, Mailpit, Eureka, Config Server → services → gateway |
+| Memory | 512 MB per service (Eureka and the Config Server 384 MB), 1 GB each for Kafka and MySQL, 384 MB for Zipkin, 128 MB for Mailpit. About 4.6 GB in use once running; the monitoring profile adds about 200 MB |
 
 ```bash
 docker compose logs -f order-service       # follow one service
@@ -155,15 +157,24 @@ There's no need to install Maven: use the bundled `./mvnw` (or `mvnw.cmd` on Win
 
 ## Configuration
 
+**Where the settings live.** Every service except Eureka gets its configuration from the **Config Server** at startup. The files are in [`config-repo/`](config-repo): `application.yml` holds what all services share (database and JPA defaults, Kafka serialisation and tracing, observability, Eureka, the JWT secret's placeholder), and `<service>.yml` holds one service's own settings (its database, consumer group and event types, routes for the gateway, ...), winning over the shared file. A service's own `src/main/resources/application.yml` only names the service, sets its port and points at the Config Server (`CONFIG_SERVER_URL`).
+
+- **Secrets never go through it.** The files contain placeholders such as `${JWT_SECRET}` and `${DB_PASSWORD:}`, and the Config Server serves them unresolved. Each service fills them in from its own environment, so the variables below still work exactly as before, per service.
+- **Changing a setting:** edit the file in `config-repo/` and restart the services that use it (`docker compose restart order-service`). Under Compose the folder is mounted into the Config Server, so it needs no rebuild or restart itself. Running services are not refreshed live.
+- **The server is required:** a service that cannot reach it refuses to start (Compose starts the Config Server first). The server uses Spring Cloud Config's `native` backend (plain files instead of a Git repository), on the internal network only.
+- **Tests** don't use the server: each module's test `application.yml` loads the same `config-repo/` files directly, so the tests run against the real shared configuration.
+
 Copy `.env.example` to `.env` and set `JWT_SECRET` (e.g. `openssl rand -base64 64`). `.env` is git-ignored and never copied into images. Docker Compose reads it for variable substitution. Services started with `java -jar` load it themselves when run from the repo root or a service folder, and real environment variables override it.
 
 | Variable | Default | Used by |
 |---|---|---|
-| `JWT_SECRET` | **required**, ≥ 32 bytes | auth-service, api-gateway |
+| `JWT_SECRET` | **required**, ≥ 32 bytes | auth-service (signs), api-gateway and every service with an API (verify) |
 | `JWT_EXPIRATION` | `PT1H` | auth-service |
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` | *(unset)* | auth-service: creates an ADMIN account at startup if it doesn't exist |
 | `LOGIN_MAX_ATTEMPTS` / `LOGIN_LOCK_DURATION` | `5` / `PT15M` | auth-service brute-force lockout |
 | `CORS_ALLOWED_ORIGINS` | `http://localhost:3000,http://localhost:5173` | api-gateway |
+| `CONFIG_SERVER_URL` | `http://localhost:8888` | every service except Eureka |
+| `CONFIG_REPO` | `file:./config-repo/,file:../config-repo/` | config-server: where the files are (Compose: `file:/config-repo/`) |
 | `EUREKA_URL` | `http://localhost:8761/eureka/` | all clients |
 | `DB_HOST` / `DB_PORT` | `localhost` / `3306` | services with a DB |
 | `DB_USERNAME` / `DB_PASSWORD` | `root` / *(empty)* | services with a DB |
@@ -215,8 +226,9 @@ Also: CodeQL ([`.github/workflows/codeql.yml`](.github/workflows/codeql.yml), on
 # build everything (from the repository root)
 ./mvnw package -DskipTests
 
-# run, in this order: eureka first, gateway last
+# run, in this order: eureka and the config server first, gateway last
 java -jar eureka-server/target/eureka-server-0.0.1-SNAPSHOT.jar
+java -jar config-server/target/config-server-0.0.1-SNAPSHOT.jar      # from the repo root (finds config-repo/)
 java -jar auth-service/target/auth-service-0.0.1-SNAPSHOT.jar
 java -jar product-service/target/product-service-0.0.1-SNAPSHOT.jar
 java -jar inventory-service/target/inventory-service-0.0.1-SNAPSHOT.jar
@@ -309,4 +321,4 @@ Each service owns its schema as [Flyway](https://documentation.red-gate.com/fd) 
 
 ## Tech stack
 
-Java 21 · Spring Boot 4.2 · Spring Cloud Gateway (WebFlux) · Netflix Eureka · OpenFeign · Spring Data JPA · MySQL · Apache Kafka · Spring Security · JJWT · Spring Mail · Mailpit · Micrometer (Brave tracing, Prometheus) · Zipkin · Grafana · springdoc-openapi · Caffeine · Lombok · Maven
+Java 21 · Spring Boot 4.2 · Spring Cloud Gateway (WebFlux) · Netflix Eureka · Spring Cloud Config · OpenFeign · Spring Data JPA · MySQL · Apache Kafka · Spring Security · JJWT · Spring Mail · Mailpit · Micrometer (Brave tracing, Prometheus) · Zipkin · Grafana · springdoc-openapi · Caffeine · Lombok · Maven
