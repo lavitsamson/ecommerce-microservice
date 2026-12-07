@@ -1,0 +1,24 @@
+server:
+  port: ${SERVER_PORT:8888}
+
+spring:
+  application:
+    name: config-server
+  # "native": the configuration is plain YAML files in a folder (config-repo/ in this repository)
+  # instead of a Git repository. Each service gets application.yml (shared by all) plus
+  # <spring.application.name>.yml, the latter winning where both set a property.
+  profiles:
+    active: native
+  cloud:
+    config:
+      server:
+        native:
+          # Under Compose, config-repo/ is mounted read-only at /config-repo. Locally the folder is
+          # found whether the server is started from the repository root or from config-server/.
+          search-locations: ${CONFIG_REPO:file:./config-repo/,file:../config-repo/}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info

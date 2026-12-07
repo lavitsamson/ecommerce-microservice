@@ -1,0 +1,31 @@
+# notification-service: emails customers when an order is confirmed or cancelled. No API, so it
+# neither registers with Eureka nor verifies tokens. Shared settings (database, Kafka): application.yml.
+
+spring:
+  datasource:
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/ecommerce_notification_db?createDatabaseIfNotExist=true
+  # Outgoing mail. Under Compose this is Mailpit, which catches every message and shows it in a web
+  # inbox (http://localhost:8025) instead of delivering it.
+  mail:
+    host: ${MAIL_HOST:localhost}
+    port: ${MAIL_PORT:1025}
+    username: ${MAIL_USERNAME:}
+    password: ${MAIL_PASSWORD:}
+    properties:
+      "[mail.smtp.connectiontimeout]": 5000
+      "[mail.smtp.timeout]": 5000
+      "[mail.smtp.writetimeout]": 5000
+  kafka:
+    consumer:
+      group-id: notification-group
+      properties:
+        "[spring.json.trusted.packages]": com.ecommerce.notificationservice.event
+        # Logical type id sent by order-service -> local class.
+        "[spring.json.type.mapping]": orderStatusChanged:com.ecommerce.notificationservice.event.OrderStatusChangedEvent
+
+notification:
+  # The sender of every email.
+  from: ${MAIL_FROM:orders@shop.example}
+  # A message whose email cannot be sent is retried this often, then logged and skipped (KafkaConfig).
+  retry-interval-ms: ${NOTIFICATION_RETRY_INTERVAL_MS:5000}
+  retries: ${NOTIFICATION_RETRIES:12}

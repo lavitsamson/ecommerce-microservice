@@ -1,0 +1,11 @@
+# Replaces src/main/resources/application.yml in the tests (test resources come first on the class
+# path), so the tests never contact the Config Server or read the developer's .env file. Instead they
+# load the files the Config Server would serve, straight from config-repo/.
+spring:
+  application:
+    name: notification-service
+  config:
+    import: file:../config-repo/application.yml,file:../config-repo/notification-service.yml
+  cloud:
+    config:
+      enabled: false

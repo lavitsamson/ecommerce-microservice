@@ -1,0 +1,104 @@
+# Shared by every service that reads its configuration from the Config Server (the gateway and all
+# business services). Settings for one service live in <service-name>.yml next to this file and win
+# over the ones here.
+#
+# Values are served as written: ${...} placeholders are resolved by each service against its own
+# environment (Compose variables, or a local .env file). Secrets therefore never live here or in the
+# Config Server; only their names do.
+#
+# Changes apply when a service restarts (docker compose restart <service>).
+
+spring:
+  # Services with a database (ignored by the others).
+  datasource:
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:}
+  # The schema comes from the Flyway migrations in each service's db/migration; Hibernate only checks
+  # that it matches the entities and refuses to start otherwise.
+  flyway:
+    # A database created by Hibernate before Flyway has the version 1 tables but no history table:
+    # record it as version 1 instead of failing. An empty database runs every migration.
+    baseline-on-migrate: true
+    baseline-version: 1
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    show-sql: ${SHOW_SQL:false}
+    open-in-view: false
+
+  # Services that use Kafka (ignored by the others). Topics, consumer groups and the type mapping of
+  # each consumer are in the service's own file.
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    # Spans for every Kafka send and receive; the trace context travels in the message headers.
+    template:
+      observation-enabled: true
+    listener:
+      observation-enabled: true
+    # Only the outbox relays produce: they send the stored JSON as is, with a logical type id (e.g.
+    # orderPlaced) in the __TypeId__ header instead of a class name, so each consumer can map it to
+    # its own event class.
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      properties:
+        # Give up quickly when Kafka is unreachable; the message stays in the outbox for the next run.
+        "[max.block.ms]": 5000
+    consumer:
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      # ErrorHandlingDeserializer stops a malformed message from blocking the partition forever.
+      value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
+      properties:
+        "[spring.deserializer.value.delegate.class]": org.springframework.kafka.support.serializer.JacksonJsonDeserializer
+
+# How often the outbox relays look for unsent messages (product, inventory, order, payment).
+outbox:
+  poll-interval-ms: ${OUTBOX_POLL_INTERVAL_MS:250}
+
+# OpenAPI description at /v3/api-docs, shown in the gateway's Swagger UI.
+springdoc:
+  # Errors are described per operation. Generated from the exception handlers, every operation would
+  # list every status, without the right codes (the handlers return a ProblemDetail).
+  override-with-generic-response: false
+
+# No default: must come from the environment or .env, the same value everywhere. auth-service signs the
+# tokens; the gateway and every service with an API verify them (see JwtAuthenticationFilter).
+jwt:
+  secret: ${JWT_SECRET}
+
+# Observability: traces to Zipkin (trace and span ids are also in every log line) and metrics for
+# Prometheus at /actuator/prometheus. See "Observability" in the README.
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  metrics:
+    tags:
+      application: ${spring.application.name}
+    distribution:
+      # Latency buckets, so Prometheus can compute percentiles across instances.
+      percentiles-histogram:
+        "[http.server.requests]": true
+  tracing:
+    sampling:
+      probability: ${TRACING_SAMPLING_PROBABILITY:1.0}
+    export:
+      enabled: ${TRACING_EXPORT_ENABLED:true}
+      zipkin:
+        endpoint: ${ZIPKIN_ENDPOINT:http://localhost:9411/api/v2/spans}
+  observations:
+    enable:
+      # A trace every 250 ms for the outbox relays' polling, and a dozen spans per request for Spring
+      # Security's filters, would bury the useful ones. The relays trace each message they send instead.
+      "[tasks.scheduled]": false
+      "[spring.security]": false
+
+# Eureka clients (all but notification-service, which has no API).
+eureka:
+  client:
+    service-url:
+      defaultZone: ${EUREKA_URL:http://localhost:8761/eureka/}
+  instance:
+    prefer-ip-address: true

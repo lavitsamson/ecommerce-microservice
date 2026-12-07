@@ -1,0 +1,19 @@
+# Replaces src/main/resources/application.yml in the tests (test resources come first on the class
+# path), so the tests never contact the Config Server or read the developer's .env file. Instead they
+# load the files the Config Server would serve, straight from config-repo/.
+spring:
+  application:
+    name: inventory-service
+  config:
+    import: file:../config-repo/application.yml,file:../config-repo/inventory-service.yml
+  cloud:
+    config:
+      enabled: false
+
+eureka:
+  client:
+    enabled: false
+
+# Imported files win over this one, so the tests fill in the placeholders that config-repo/ uses
+# (jwt.secret: ${JWT_SECRET}) rather than setting the properties themselves.
+JWT_SECRET: test-secret-that-is-at-least-32-bytes-long-0123456789

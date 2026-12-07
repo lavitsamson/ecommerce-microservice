@@ -12,6 +12,7 @@ WORKDIR /src
 COPY mvnw pom.xml ./
 COPY .mvn .mvn
 COPY eureka-server/pom.xml eureka-server/
+COPY config-server/pom.xml config-server/
 COPY api-gateway/pom.xml api-gateway/
 COPY auth-service/pom.xml auth-service/
 COPY product-service/pom.xml product-service/

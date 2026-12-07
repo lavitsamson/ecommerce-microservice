@@ -7,7 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Date;
 
-/** Tokens like auth-service issues them, signed with the test secret (jwt.secret in application.properties). */
+/** Tokens like auth-service issues them, signed with the test secret (JWT_SECRET in the test application.yml). */
 public final class TestTokens {
 
     public static final String SECRET = "test-secret-that-is-at-least-32-bytes-long-0123456789";

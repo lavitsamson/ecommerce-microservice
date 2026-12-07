@@ -1,0 +1,29 @@
+# order-service: orders and the saga that confirms or cancels them.
+# Shared settings (database, Kafka, outbox): application.yml.
+
+spring:
+  datasource:
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/ecommerce_order_db?createDatabaseIfNotExist=true
+  kafka:
+    # Produces orderPlaced, orderCancelled, paymentRequested and orderStatusChanged through its outbox.
+    consumer:
+      group-id: order-group
+      properties:
+        "[spring.json.trusted.packages]": com.ecommerce.orderservice.event
+        # Saga replies from inventory-service and payment-service (logical type ids -> local classes).
+        "[spring.json.type.mapping]": stockReserved:com.ecommerce.orderservice.event.StockReservedEvent,stockRejected:com.ecommerce.orderservice.event.StockRejectedEvent,paymentCompleted:com.ecommerce.orderservice.event.PaymentCompletedEvent,paymentFailed:com.ecommerce.orderservice.event.PaymentFailedEvent
+  cloud:
+    openfeign:
+      # One Resilience4j circuit breaker per Feign client method (settings: ResilienceConfig).
+      circuitbreaker:
+        enabled: true
+      client:
+        config:
+          default:
+            connect-timeout: ${FEIGN_CONNECT_TIMEOUT_MS:2000}
+            read-timeout: ${FEIGN_READ_TIMEOUT_MS:3000}
+    circuitbreaker:
+      resilience4j:
+        # The Feign read timeout is the only timeout, and calls stay on the request thread.
+        disable-time-limiter: true
+        disable-thread-pool: true
