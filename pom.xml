@@ -43,7 +43,7 @@
 		<jjwt.version>0.13.0</jjwt.version>
 		<jacoco.version>0.8.16</jacoco.version>
 		<!-- 3.2.x is built against Spring Boot 4.2. -->
-		<springdoc.version>3.2.1</springdoc.version>
+		<springdoc.version>3.3.0</springdoc.version>
 	</properties>
 
 	<dependencyManagement>
@@ -99,7 +99,7 @@
 			<dependency>
 				<groupId>at.yawk.lz4</groupId>
 				<artifactId>lz4-java</artifactId>
-				<version>1.15.0</version>
+				<version>1.16.0</version>
 			</dependency>
 			<dependency>
 				<groupId>org.xerial.snappy</groupId>
